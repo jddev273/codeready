@@ -112,7 +112,8 @@ Configure in `codeready.json` (discovered by walking up from the target):
 }
 ```
 
-Modes: `required` (failures fail the gate), `advisory` (reported, soft),
+Modes: `required` (failures fail the gate; a required tool that is not
+installed fails the gate too), `advisory` (reported, soft),
 `off`. CLI flags `--with` / `--without` / `--no-external` override config.
 `--sarif` emits SARIF 2.1.0 for GitHub code scanning; see
 `examples/github-action.yml` for a PR-gate workflow.

@@ -59,7 +59,13 @@ function externalFindingsOf(r: AnalysisResult): Finding[] {
   return r.files.flatMap((f) => f.findings).filter((x) => !isNative(x) && !!x.source);
 }
 
+/** A required external tool that failed to run (missing, crashed) fails the gate. */
+function requiredToolFailed(r: AnalysisResult): boolean {
+  return (r.externalTools ?? []).some((t) => t.mode === "required" && !!t.error);
+}
+
 function gateForExternal(r: AnalysisResult, task?: string, config?: CodeReadyConfig): GateVerdict {
+  if (requiredToolFailed(r)) return "fail";
   const recorded = new Map<string, ToolMode>((r.externalTools ?? []).map((t) => [t.tool, t.mode]));
   const cfg = config ?? loadConfig(r.root);
   let v: GateVerdict = "pass";

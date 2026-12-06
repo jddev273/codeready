@@ -170,13 +170,31 @@ export async function applyExternalPass(params: {
     config: params.config,
   });
   appendFindings(params.byFile, findings);
+  placeOrphanFindings(params.byFile, params.results, findings);
   return runs;
+}
+
+/** Repo-level findings (e.g. a missing required tool) name no analyzed file; anchor them to the first result so they are counted, displayed, and gated. */
+function placeOrphanFindings(
+  byFile: Map<string, FileResult>,
+  results: FileResult[],
+  findings: Finding[]
+): void {
+  const anchor = results[0];
+  if (!anchor) return;
+  let placed = false;
+  for (const f of findings) {
+    if (byFile.has(f.file)) continue;
+    anchor.findings.push(f);
+    placed = true;
+  }
+  if (placed) sortFindings(anchor.findings);
 }
 
 const ALL_KINDS: FindingKind[] = [
   "satd", "stub", "empty_catch", "placeholder_return",
   "long_method", "magic_number", "unreachable_code", "unused_function",
-  "duplication", "external", "hardcoded_secret", "dangerous_call",
+  "duplication", "external", "missing_required_tool", "hardcoded_secret", "dangerous_call",
   "sql_injection", "bare_except", "high_coupling", "uncovered_complex",
   "missing_docstring", "dead_code", "god_class", "deep_hierarchy",
   "long_function", "many_params", "flag_argument", "commented_out_code",

@@ -26,7 +26,7 @@ import {
 } from "./postPasses";
 import { Token } from "./metrics/duplication";
 
-export const VERSION = "0.2.1";
+export const VERSION = "0.2.2";
 
 const SKIP_DIRS = new Set([
   "node_modules", ".git", "dist", "dist-tests", "build",

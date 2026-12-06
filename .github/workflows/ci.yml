@@ -21,6 +21,9 @@ jobs:
       - run: npm run build
       - run: npm test
 
+      - name: Install required linters
+        run: pipx install ruff
+
       - name: Self-audit (completeness)
         run: node dist/cli.js audit .
 

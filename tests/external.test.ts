@@ -23,6 +23,9 @@ import {
   ruffSeverity,
 } from "../src/external/adapters";
 import { CodeReadyConfig, DEFAULT_TOOL_TIMEOUT_MS } from "../src/model";
+import { missingRequiredTools } from "../src/external/orchestrate";
+import { gateForRepo } from "../src/output";
+import { AnalysisResult, ExternalToolRun, Finding } from "../src/model";
 
 function tmpDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "cr-external-"));
@@ -299,5 +302,84 @@ describe("parsers: severity mapping", () => {
     );
     assert.equal(fs_[1].severity, "info");
     assert.equal(fs_[1].column, 120);
+  });
+});
+
+describe("missing required tools fail closed", () => {
+  const requiredCfg: CodeReadyConfig = {
+    tools: { ruff: { mode: "required" }, mypy: { mode: "advisory" } },
+  };
+
+  function resultWith(runs: ExternalToolRun[], findings: Finding[]): AnalysisResult {
+    return {
+      tool: "codeready",
+      version: "0.2.2",
+      inputHash: "test",
+      root: "/tmp/cr-test-nonexistent",
+      files: [
+        {
+          file: "a.py",
+          language: "python",
+          loc: 1,
+          functions: [],
+          classes: [],
+          findings,
+          readiness: 100,
+          satdCount: 0,
+          stubCount: 0,
+        },
+      ],
+      clones: [],
+      summary: {
+        files: 1, loc: 1, functions: 0, avgCyclomatic: 0, maxCyclomatic: 0,
+        avgCognitive: 0, maxCognitive: 0, readiness: 100, duplicationRate: 0,
+        cloneClasses: 0, findings: {} as AnalysisResult["summary"]["findings"],
+      },
+      externalTools: runs,
+    };
+  }
+
+  it("required + missing yields a fail finding naming the tool and an errored run", () => {
+    const entries = missingRequiredTools([], undefined, requiredCfg);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].run.tool, "ruff");
+    assert.equal(entries[0].run.mode, "required");
+    assert.match(entries[0].run.error ?? "", /ruff/);
+    const f = entries[0].findings[0];
+    assert.equal(f.kind, "missing_required_tool");
+    assert.equal(f.severity, "fail");
+    assert.equal(f.source, "ruff");
+    assert.match(f.message, /ruff/);
+  });
+
+  it("required + missing fails the gate", () => {
+    const [entry] = missingRequiredTools([], undefined, requiredCfg);
+    const r = resultWith([entry.run], entry.findings);
+    assert.equal(gateForRepo(r, undefined, {}), "fail");
+  });
+
+  it("required + present produces no entry and the gate passes", () => {
+    const detected = [
+      { tool: "ruff", binary: "/usr/bin/ruff", version: "0.1.0", configPresent: true },
+    ] as Parameters<typeof missingRequiredTools>[0];
+    assert.deepEqual(missingRequiredTools(detected, undefined, requiredCfg), []);
+    const run: ExternalToolRun = { tool: "ruff", version: "0.1.0", findings: 0, durationMs: 1, mode: "required" };
+    assert.equal(gateForRepo(resultWith([run], []), undefined, {}), "pass");
+  });
+
+  it("advisory + missing produces no entry and the gate passes", () => {
+    assert.deepEqual(missingRequiredTools([], undefined, { tools: { ruff: { mode: "advisory" } } }), []);
+    assert.deepEqual(missingRequiredTools([], undefined, {}), []);
+    assert.equal(gateForRepo(resultWith([], []), undefined, {}), "pass");
+  });
+
+  it("required + errored run (tool crashed) fails the gate even with no findings", () => {
+    const run: ExternalToolRun = {
+      tool: "ruff", version: "0.1.0", findings: 0, durationMs: 1,
+      mode: "required", error: "exited 1: boom",
+    };
+    assert.equal(gateForRepo(resultWith([run], []), undefined, {}), "fail");
+    const advisory: ExternalToolRun = { ...run, mode: "advisory" };
+    assert.equal(gateForRepo(resultWith([advisory], []), undefined, {}), "pass");
   });
 });

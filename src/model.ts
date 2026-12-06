@@ -64,6 +64,7 @@ export type FindingKind =
   | "unused_function"
   | "duplication"
   | "external"
+  | "missing_required_tool"
   | "hardcoded_secret"
   | "dangerous_call"
   | "sql_injection"

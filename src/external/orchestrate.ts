@@ -1,5 +1,5 @@
 // Orchestration: detect installed external linters, run enabled ones in parallel.
-import { CodeReadyConfig, ExternalToolRun, Finding } from "../model";
+import { CodeReadyConfig, ExternalToolId, ExternalToolRun, Finding } from "../model";
 import { DetectedTool, detectTools } from "./detect";
 import { runTool } from "./adapters";
 import { resolveMode, toolExtraArgs, toolTimeout } from "./config";
@@ -74,13 +74,60 @@ function compareExternalFindings(a: Finding, b: Finding): number {
   );
 }
 
+const ALL_TOOL_IDS: ExternalToolId[] = ["ruff", "eslint", "mypy", "tsc", "vulture", "phpstan", "phpcs"];
+
+function missingRequiredRun(tool: ExternalToolId): ExternalToolRun {
+  return {
+    tool,
+    version: "not installed",
+    findings: 1,
+    durationMs: 0,
+    mode: "required",
+    error: `required tool not installed: ${tool}`,
+  };
+}
+
+function missingRequiredFinding(tool: ExternalToolId): Finding {
+  return {
+    kind: "missing_required_tool",
+    file: "codeready.json",
+    line: 1,
+    column: 0,
+    message:
+      `required tool '${tool}' is not installed — install it, or set tools.${tool}.mode ` +
+      `to "advisory"/"off" in codeready.json`,
+    severity: "fail",
+    evidence: "external",
+    source: tool,
+    ruleId: "missing_required_tool",
+  };
+}
+
+function missingRequiredEntry(tool: ExternalToolId): Settled {
+  return { run: missingRequiredRun(tool), findings: [missingRequiredFinding(tool)] };
+}
+
+/** Entries for tools whose resolved mode is `required` but whose binary was not detected. */
+export function missingRequiredTools(
+  detected: DetectedTool[],
+  task: string | undefined,
+  config: CodeReadyConfig
+): Settled[] {
+  const present = new Set(detected.map((d) => d.tool));
+  return ALL_TOOL_IDS.filter((t) => !present.has(t) && resolveMode(t, task, config) === "required").map(
+    missingRequiredEntry
+  );
+}
+
 /** Run all enabled external tools in deterministic order. */
 export async function runExternalTools(input: ExternalToolsInput): Promise<ExternalToolsResult> {
   const detected = detectTools(input.root);
   const jobs = detected
     .filter((d) => resolveMode(d.tool, input.task, input.config) !== "off")
     .map((d) => runOne({ detected: d, root: input.root, files: input.files, task: input.task, config: input.config }));
-  const settled = (await Promise.all(jobs)).sort((a, b) => a.run.tool.localeCompare(b.run.tool));
+  const settled = [...(await Promise.all(jobs)), ...missingRequiredTools(detected, input.task, input.config)].sort(
+    (a, b) => a.run.tool.localeCompare(b.run.tool)
+  );
   const findings = settled.flatMap((s) => s.findings).sort(compareExternalFindings);
   return { runs: settled.map((s) => s.run), findings };
 }
