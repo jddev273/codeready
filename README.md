@@ -1,5 +1,9 @@
 # CodeReady
 
+**Stop AI coding agents from declaring unfinished code done.**
+
+CodeReady is a fast, deterministic quality gate for coding agents — Codex, Claude Code, and others. It checks the tree an agent leaves behind for stubs, placeholder returns, empty exception handlers, and self-admitted TODO markers, and returns a pass/fail verdict. It makes no AI calls of its own — no API keys, no inference costs: an independent, deterministic check on the work, not another model asked to review the first one.
+
 A code-quality gate only works if it runs every time — before every “done”, not just in CI. CodeReady is a local CLI and MCP gate built to be run that often: it answers in seconds. Its own 8,465-line source analyzes in ~1 second on a modest dev box, and a full audit of this repository takes ~4 seconds. Checks that take minutes to answer tend to be run later, then rarely, then not at all.
 
 Deterministic code quality and completeness metrics. No network, no models, no guessing: same tree in, byte-identical JSON out.
@@ -41,6 +45,22 @@ findings: redundant_comment=9
 ```
 
 That run takes ~1 second of wall-clock time; the full output continues with a top-hotspots list.
+
+## Use it from a coding agent (MCP)
+
+CodeReady ships a stdio MCP server (`codeready-mcp`, also available as `codeready mcp`) that exposes the same checks as tools — `analyze`, `audit`, `hotspots`, `compare`, `trend` — so an agent can verify its own work before calling it done. After the Quickstart build and `npm link`, add it to your agent's MCP configuration:
+
+```json
+{
+  "mcpServers": {
+    "codeready": {
+      "command": "codeready-mcp"
+    }
+  }
+}
+```
+
+The server runs locally and makes no network or AI calls.
 
 ## Commands
 
