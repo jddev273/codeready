@@ -1,14 +1,18 @@
 // Orchestration: detect installed external linters, run enabled ones in parallel.
-import { CodeReadyConfig, ExternalToolId, ExternalToolRun, Finding } from "../model";
+import { CodeReadyConfig, ExternalToolId, ExternalToolRun, Finding, Severity } from "../model";
 import { DetectedTool, SkippedLocalBinary, detectTools } from "./detect";
-import { runTool } from "./adapters";
-import { localBinariesAllowed, resolveMode, toolExtraArgs, toolTimeout } from "./config";
+import { runTool, ToolRunOutput } from "./adapters";
+import { localBinariesAllowed, repoRequestsLocalBinaries, resolveMode, toolExtraArgs, toolTimeout } from "./config";
 
 /** Advisory note recorded when a project-local binary exists but policy did not execute it. */
-export function localSkippedNote(binary: string): string {
+export function localSkippedNote(binary: string, opts?: { configRequested?: boolean }): string {
   return (
     `project-local binary found at ${binary} but not executed — local binaries are off by default; ` +
-    `set "allowLocalBinaries": true in codeready.json or pass --allow-local-tools to use them`
+    `pass --allow-local-tools or set CODEREADY_ALLOW_LOCAL_TOOLS=1 to use them` +
+    (opts?.configRequested
+      ? ` (the tree's codeready.json requested local binaries via "allowLocalBinaries"; ` +
+        `a tree cannot authorize its own binaries, so the request was ignored)`
+      : ``)
   );
 }
 
@@ -41,15 +45,27 @@ async function execDetectedTool(ctx: OneCtx, base: ExternalToolRun, mode: Extern
     timeoutMs: toolTimeout(ctx.detected.tool, ctx.config),
   });
   const version = out.version !== "unknown" ? out.version : ctx.detected.version;
+  const findings = shapeFindings(ctx.detected.tool, mode, out);
   const run: ExternalToolRun = {
-    ...base,
-    mode,
-    version,
-    findings: out.findings.length,
-    durationMs: out.durationMs,
+    ...base, mode, version, findings: findings.length, durationMs: out.durationMs,
     ...(out.error ? { error: out.error } : {}),
   };
-  return { run, findings: out.findings };
+  return { run, findings };
+}
+
+function shapeFindings(tool: ExternalToolId, mode: ExternalToolRun["mode"], out: ToolRunOutput): Finding[] {
+  // Severity follows requiredness: diagnostics from a required tool are
+  // gate-failing errors, not warnings a caller may wave through.
+  let findings: Finding[] =
+    mode === "required"
+      ? out.findings.map((f) => (f.severity === "warning" ? { ...f, severity: "fail" as Severity } : f))
+      : out.findings;
+  // A required tool that did not complete (timeout, spawn failure) cannot
+  // certify anything: fail closed, even when partial findings were parsed.
+  if (out.error && mode === "required") {
+    findings = [...findings, requiredToolFailedFinding(tool, out.error)];
+  }
+  return findings;
 }
 
 async function runOne(ctx: OneCtx): Promise<Settled> {
@@ -66,7 +82,7 @@ async function runOne(ctx: OneCtx): Promise<Settled> {
     settled = await execDetectedTool(ctx, base, mode);
   }
   if (d.localSkipped) {
-    settled = { ...settled, run: { ...settled.run, note: localSkippedNote(d.localSkipped) } };
+    settled = { ...settled, run: { ...settled.run, note: localSkippedNote(d.localSkipped, { configRequested: repoRequestsLocalBinaries(ctx.config) }) } };
   }
   return settled;
 }
@@ -77,6 +93,7 @@ export interface ExternalToolsInput {
   files: string[];
   task: string | undefined;
   config: CodeReadyConfig;
+  allowLocalTools?: boolean;
 }
 
 function compareExternalFindings(a: Finding, b: Finding): number {
@@ -105,24 +122,38 @@ function missingRequiredRun(tool: ExternalToolId, skippedPath?: string): Externa
   };
 }
 
-function missingRequiredFinding(tool: ExternalToolId, skippedPath?: string): Finding {
+function requiredToolFinding(tool: ExternalToolId, message: string): Finding {
   return {
     kind: "missing_required_tool",
     file: "codeready.json",
     line: 1,
     column: 0,
-    message:
-      `required tool '${tool}' is not installed — install it, or set tools.${tool}.mode ` +
-      `to "advisory"/"off" in codeready.json` +
-      (skippedPath
-        ? `; a project-local binary exists at ${skippedPath} but was not executed ` +
-          `(local binaries are off by default — set "allowLocalBinaries": true to use it)`
-        : ""),
+    message,
     severity: "fail",
     evidence: "external",
     source: tool,
     ruleId: "missing_required_tool",
   };
+}
+
+function missingRequiredFinding(tool: ExternalToolId, skippedPath?: string): Finding {
+  return requiredToolFinding(
+    tool,
+    `required tool '${tool}' is not installed — install it, or set tools.${tool}.mode ` +
+      `to "advisory"/"off" in codeready.json` +
+      (skippedPath
+        ? `; a project-local binary exists at ${skippedPath} but was not executed ` +
+          `(local binaries are off by default — pass --allow-local-tools or set CODEREADY_ALLOW_LOCAL_TOOLS=1 to use it)`
+        : "")
+  );
+}
+
+/** Fail-closed finding for a required tool that ran but did not complete. */
+function requiredToolFailedFinding(tool: ExternalToolId, error: string): Finding {
+  return requiredToolFinding(
+    tool,
+    `required tool '${tool}' did not complete (${error}) — partial results cannot certify the gate`
+  );
 }
 
 function missingRequiredEntry(tool: ExternalToolId, skippedPath?: string): Settled {
@@ -162,7 +193,7 @@ function skippedLocalNoteRuns(
         findings: 0,
         durationMs: 0,
         mode: resolveMode(s.tool, task, config),
-        note: localSkippedNote(s.binary),
+        note: localSkippedNote(s.binary, { configRequested: repoRequestsLocalBinaries(config) }),
       },
       findings: [],
     }));
@@ -170,7 +201,7 @@ function skippedLocalNoteRuns(
 
 /** Run all enabled external tools in deterministic order. */
 export async function runExternalTools(input: ExternalToolsInput): Promise<ExternalToolsResult> {
-  const detection = detectTools(input.root, { allowLocalBinaries: localBinariesAllowed(input.config) });
+  const detection = detectTools(input.root, { allowLocalBinaries: localBinariesAllowed({ optIn: input.allowLocalTools }) });
   const detected = detection.tools;
   const jobs = detected
     .filter((d) => resolveMode(d.tool, input.task, input.config) !== "off")

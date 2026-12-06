@@ -23,7 +23,7 @@
 //   is the Java stub idiom (mirrors TS throws-not-implemented).
 // - No placeholder-return idiom: Java has no empty-collection literal and
 //   `return null` is a legitimate contract.
-import { LangAdapter, RawFunction, SyntaxNode, SyntaxTree, nodeText, ancestor, hasIntentComment, isInterfaceOwned, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment } from "./adapter";
+import { LangAdapter, RawFunction, SyntaxNode, SyntaxTree, nodeText, ancestor, hasIntentComment, hasExplicitNoopComment, isInterfaceOwned, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment } from "./adapter";
 
 export const JAVA_WASM = "tree-sitter-java.wasm";
 export const JAVA_EXTENSIONS = [".java"];
@@ -260,7 +260,7 @@ export const javaAdapter: LangAdapter = {
     if (!body) return { stub: false, detail: "" };
     // idiomatic empty constructor, mirrors the TS constructor exemption
     if (fn.node.type === "constructor_declaration") return { stub: false, detail: "" };
-    if (hasIntentComment(fn.node)) return { stub: false, detail: "" };
+    if (hasExplicitNoopComment(fn.node)) return { stub: false, detail: "" };
     // Expression-bodied lambda (e.g. `x -> x + 1`): the expression IS the
     // implementation, never an "empty body".
     if (body.type !== "block") return { stub: false, detail: "" };

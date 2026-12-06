@@ -14,6 +14,8 @@ export interface StructuredVerdict {
   status: number;
   task?: string;
   readiness?: number;
+  minReadiness?: number;
+  minReadinessFile?: string;
   findings: { info: number; warning: number; fail: number };
 }
 
@@ -24,6 +26,8 @@ const VERDICT_OUTPUT_SCHEMA = {
     status: { type: "number", description: "CLI exit-code equivalent: 0 pass, 1 warning, 2 fail" },
     task: { type: "string" },
     readiness: { type: "number" },
+    minReadiness: { type: "number" },
+    minReadinessFile: { type: "string" },
     findings: {
       type: "object",
       properties: {
@@ -57,6 +61,8 @@ function analysisVerdict(r: AnalysisResult, gate: GateVerdict, task?: string): S
     status: exitEquivalent(gate),
     ...(task !== undefined ? { task } : {}),
     readiness: r.summary.readiness,
+    minReadiness: r.summary.minReadiness,
+    minReadinessFile: r.summary.minReadinessFile,
     findings: severityCounts(r),
   };
 }

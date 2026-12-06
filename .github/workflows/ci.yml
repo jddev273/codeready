@@ -25,10 +25,10 @@ jobs:
         run: pipx install ruff
 
       - name: Self-audit (completeness)
-        run: node dist/cli.js audit .
+        run: node dist/cli.js audit . --allow-local-tools
 
       - name: Self-gate (source)
-        run: node dist/cli.js analyze ./src --with tsc
+        run: node dist/cli.js analyze ./src --with tsc --allow-local-tools
 
       - name: Self-gate (repository)
-        run: node dist/cli.js analyze . --with tsc
+        run: node dist/cli.js analyze . --with tsc --allow-local-tools

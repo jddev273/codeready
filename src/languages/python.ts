@@ -1,5 +1,5 @@
 // Python adapter (tree-sitter-python 0.20.x).
-import { LangAdapter, RawFunction, SyntaxNode, SyntaxTree, nodeText, ancestor, hasIntentComment, inferredName, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment, insideGuardIf } from "./adapter";
+import { LangAdapter, RawFunction, SyntaxNode, SyntaxTree, nodeText, ancestor, hasIntentComment, hasExplicitNoopComment, inferredName, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment, insideGuardIf } from "./adapter";
 
 export const PYTHON_WASM = "tree-sitter-python.wasm";
 export const PYTHON_EXTENSIONS = [".py"];
@@ -268,7 +268,7 @@ export const pythonAdapter: LangAdapter = {
   // --- completeness ---
   isStubBody(fn: RawFunction): { stub: boolean; detail: string } {
     const body = this.bodyOf(fn);
-    if (!body || fn.decorators.includes("abstractmethod") || hasIntentComment(fn.node)) {
+    if (!body || fn.decorators.includes("abstractmethod") || hasExplicitNoopComment(fn.node)) {
       return { stub: false, detail: "" };
     }
     const stmts = (body.namedChildren as SyntaxNode[]).filter((s) => s.type !== "comment");

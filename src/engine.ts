@@ -29,7 +29,7 @@ import {
 import { Token } from "./metrics/duplication";
 import { SyntaxTree } from "./languages/adapter";
 
-export const VERSION = "0.2.4";
+export const VERSION = "0.2.5";
 
 const SKIP_DIRS = new Set([
   "node_modules", ".git", "dist", "dist-tests", "build",
@@ -276,16 +276,13 @@ async function runPostPasses(params: {
   if (churnMode !== "off") await applyChurnPass(absRoot, batch.results, config.churn?.days);
   return opts.skipExternal
     ? []
-    : await applyExternalPass({ absRoot, results: batch.results, byFile, task, config });
+    : await applyExternalPass({ absRoot, results: batch.results, byFile, task, config, allowLocalTools: opts.allowLocalTools });
 }
 
 /** Run the full CodeReady analysis pipeline over a file or directory root. */
 export async function analyzeRoot(root: string, opts: AnalyzeOptions = {}): Promise<AnalysisResult> {
   const absRoot = path.resolve(root);
-  let config = applyToolOverrides(loadConfig(absRoot), opts);
-  if (opts.allowLocalTools !== undefined) {
-    config = { ...config, allowLocalBinaries: opts.allowLocalTools };
-  }
+  const config = applyToolOverrides(loadConfig(absRoot), opts);
   const securityMode = opts.skipSecurity ? "off" : resolveMode("security", opts.task, config);
   const batch = await parseAndAnalyzeBatch(absRoot, config, securityMode);
   if (batch.results.length === 0) batch.results.push(noAnalyzableFilesResult());

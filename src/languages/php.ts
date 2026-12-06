@@ -23,7 +23,7 @@
 //   like in every other adapter.
 // - `__construct` with an empty body is idiomatic (property promotion does
 //   the work), never a stub — mirrors the TS constructor exemption.
-import { LangAdapter, RawFunction, SyntaxNode, SyntaxTree, nodeText, ancestor, hasChildMatching, hasIntentComment, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment } from "./adapter";
+import { LangAdapter, RawFunction, SyntaxNode, SyntaxTree, nodeText, ancestor, hasChildMatching, hasIntentComment, hasExplicitNoopComment, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment } from "./adapter";
 
 /** True when a PHP parameter carries a bool type hint or boolean default. */
 function isPhpBoolParam(param: SyntaxNode, varName: SyntaxNode): boolean {
@@ -305,7 +305,7 @@ export const phpAdapter: LangAdapter = {
     if (!body || body.type !== "compound_statement" || fn.name === "__construct") {
       return { stub: false, detail: "" };
     }
-    if (hasIntentComment(fn.node)) return { stub: false, detail: "" };
+    if (hasExplicitNoopComment(fn.node)) return { stub: false, detail: "" };
     const stmts = (body.namedChildren as SyntaxNode[]).filter((s) => s.type !== "comment");
     if (stmts.length === 0) return { stub: true, detail: "empty body" };
     if (isPhpStubStatement(stmts)) return { stub: true, detail: "throws not-implemented" };

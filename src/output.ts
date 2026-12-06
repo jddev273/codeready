@@ -128,7 +128,7 @@ function appendSummaryHeader(L: string[], r: AnalysisResult, gate: GateVerdict):
     `cyclomatic: avg ${s.avgCyclomatic}, max ${s.maxCyclomatic}   ` +
       `cognitive: avg ${s.avgCognitive}, max ${s.maxCognitive}`
   );
-  L.push(`readiness: ${s.readiness}/100`);
+  L.push(`readiness: ${s.readiness}/100   worst file: ${s.minReadiness}/100 (${s.minReadinessFile})`);
   if (s.cloneClasses > 0) {
     L.push(`duplication: ${s.duplicationRate}% of lines in ${s.cloneClasses} clone class(es)`);
   }

@@ -18,7 +18,7 @@
 // - Rust's unimplemented! macro and empty bodies are stub idioms.
 // - No placeholder-return idiom: isPlaceholderReturn always returns false
 //   (`None` / `Default::default()` are legitimate contracts).
-import { LangAdapter, RawFunction, SyntaxNode, SyntaxTree, nodeText, ancestor, hasIntentComment, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment } from "./adapter";
+import { LangAdapter, RawFunction, SyntaxNode, SyntaxTree, nodeText, ancestor, hasIntentComment, hasExplicitNoopComment, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment } from "./adapter";
 
 export const RUST_WASM = "tree-sitter-rust.wasm";
 export const RUST_EXTENSIONS = [".rs"];
@@ -287,7 +287,7 @@ export const rustAdapter: LangAdapter = {
   // --- completeness ---
   isStubBody(fn: RawFunction): { stub: boolean; detail: string } {
     const body = this.bodyOf(fn);
-    if (!body || hasIntentComment(fn.node)) return { stub: false, detail: "" };
+    if (!body || hasExplicitNoopComment(fn.node)) return { stub: false, detail: "" };
     if (body.type !== "block") {
       return isRustStubMacro(body)
         ? { stub: true, detail: "todo!/unimplemented! macro" }

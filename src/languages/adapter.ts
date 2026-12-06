@@ -235,23 +235,39 @@ export function insideGuardIf(
 
 const SATD_COMMENT_RE = /\b(TODO|FIXME|HACK|XXX)\b/i;
 
-function hasDirectNonSatdComment(node: SyntaxNode): boolean {
+function hasDirectCommentMatching(node: SyntaxNode, pred: (text: string) => boolean): boolean {
   for (const c of node.children as SyntaxNode[]) {
     const t = c.type as string;
     if (t === "comment" || t === "line_comment" || t === "block_comment") {
-      if (!SATD_COMMENT_RE.test(nodeText(c))) return true;
+      if (pred(nodeText(c))) return true;
     }
+  }
+  return false;
+}
+
+function hasCommentMatching(owner: SyntaxNode, pred: (text: string) => boolean): boolean {
+  if (hasDirectCommentMatching(owner, pred)) return true;
+  for (const c of owner.namedChildren as SyntaxNode[]) {
+    if (hasDirectCommentMatching(c, pred)) return true;
   }
   return false;
 }
 
 /** True when a function/clause carries an intent comment rather than a SATD marker. */
 export function hasIntentComment(owner: SyntaxNode): boolean {
-  if (hasDirectNonSatdComment(owner)) return true;
-  for (const c of owner.namedChildren as SyntaxNode[]) {
-    if (hasDirectNonSatdComment(c)) return true;
-  }
-  return false;
+  return hasCommentMatching(owner, (text) => !SATD_COMMENT_RE.test(text));
+}
+
+// A comment documents an intentional no-op only when it says so explicitly.
+// An ordinary descriptive comment ("// Handle payment processing.") describes
+// work the function was supposed to do — it is not evidence the empty body
+// is deliberate, and must not exempt the function from stub detection.
+const INTENT_NOOP_RE =
+  /\b(deliberate(ly)?|intentional(ly)?|no[-\s]?op|by\s+design|does\s+nothing|on\s+purpose|left\s+(blank|empty)|empty\s+by\s+design)\b/i;
+
+/** True when a function carries a comment explicitly documenting it as an intentional no-op (e.g. "deliberately empty", "deliberate no-op"). */
+export function hasExplicitNoopComment(owner: SyntaxNode): boolean {
+  return hasCommentMatching(owner, (text) => !SATD_COMMENT_RE.test(text) && INTENT_NOOP_RE.test(text));
 }
 
 /** True if the named sibling directly before `node` is a comment. */

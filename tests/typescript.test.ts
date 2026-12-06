@@ -324,6 +324,29 @@ export const arrowExpr = (x: number): number => x * 2;
       detail: "",
     });
   });
+
+  it("an ordinary descriptive comment does NOT exempt an empty body", async () => {
+    const m = await analyze(`/** Process the customer's payment. */
+export function processPayment(): void {
+  // Handle payment processing.
+}
+`);
+    assert.deepEqual(typescriptAdapter.isStubBody(one(m, "processPayment").raw), {
+      stub: true,
+      detail: "empty body",
+    });
+  });
+
+  it("a lone doc comment inside the body does NOT exempt an empty body", async () => {
+    const m = await analyze(`export function m(): void {
+  /** Handles the thing. */
+}
+`);
+    assert.deepEqual(typescriptAdapter.isStubBody(one(m, "m").raw), {
+      stub: true,
+      detail: "empty body",
+    });
+  });
 });
 
 describe("typescript catches", () => {

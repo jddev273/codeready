@@ -162,12 +162,14 @@ export async function applyExternalPass(params: {
   byFile: Map<string, FileResult>;
   task?: string;
   config: CodeReadyConfig;
+  allowLocalTools?: boolean;
 }): Promise<ExternalToolRun[]> {
   const { runs, findings } = await runExternalTools({
     root: params.absRoot,
     files: params.results.map((r) => r.file),
     task: params.task,
     config: params.config,
+    allowLocalTools: params.allowLocalTools,
   });
   appendFindings(params.byFile, findings);
   placeOrphanFindings(params.byFile, params.results, findings);
@@ -202,13 +204,16 @@ const ALL_KINDS: FindingKind[] = [
   "redundant_comment", "poor_name", "missing_doc_comment", "unexplained_complexity",
 ];
 
-function collectSummaryStats(files: FileResult[]) {
+function countFindings(files: FileResult[]): Record<FindingKind, number> {
   const findings = {} as Record<FindingKind, number>;
   for (const k of ALL_KINDS) findings[k] = 0;
-  let loc = 0, fnCount = 0, ccSum = 0, cogSum = 0, maxCyclomatic = 0, maxCognitive = 0, readinessSum = 0;
+  for (const f of files) for (const fi of f.findings) findings[fi.kind]++;
+  return findings;
+}
+
+function collectFunctionStats(files: FileResult[]) {
+  let fnCount = 0, ccSum = 0, cogSum = 0, maxCyclomatic = 0, maxCognitive = 0;
   for (const f of files) {
-    loc += f.loc;
-    readinessSum += f.readiness * f.loc;
     for (const fn of f.functions) {
       fnCount++;
       ccSum += fn.cyclomatic;
@@ -216,9 +221,24 @@ function collectSummaryStats(files: FileResult[]) {
       maxCyclomatic = Math.max(maxCyclomatic, fn.cyclomatic);
       maxCognitive = Math.max(maxCognitive, fn.cognitive);
     }
-    for (const fi of f.findings) findings[fi.kind]++;
   }
-  return { loc, fnCount, ccSum, cogSum, maxCyclomatic, maxCognitive, readinessSum, findings };
+  return { fnCount, ccSum, cogSum, maxCyclomatic, maxCognitive };
+}
+
+function collectSummaryStats(files: FileResult[]) {
+  const findings = countFindings(files);
+  const fnStats = collectFunctionStats(files);
+  let loc = 0, readinessSum = 0;
+  let minReadiness = Infinity, minReadinessFile = "";
+  for (const f of files) {
+    loc += f.loc;
+    readinessSum += f.readiness * f.loc;
+    if (f.readiness < minReadiness) {
+      minReadiness = f.readiness;
+      minReadinessFile = f.file;
+    }
+  }
+  return { loc, ...fnStats, readinessSum, findings, minReadiness, minReadinessFile };
 }
 
 /** Aggregate per-file metrics and findings into a repository-level summary. */
@@ -235,6 +255,8 @@ export function summarizeRepo(
     avgCognitive: s.fnCount ? Math.round((s.cogSum / s.fnCount) * 100) / 100 : 0,
     maxCognitive: s.maxCognitive,
     readiness: s.loc ? Math.round(s.readinessSum / s.loc) : 0,
+    minReadiness: files.length ? s.minReadiness : 0,
+    minReadinessFile: s.minReadinessFile,
     duplicationRate, cloneClasses, findings: s.findings,
   };
 }

@@ -74,6 +74,49 @@ describe("exemptions", () => {
   });
 });
 
+describe("sole-statement placeholder returns", () => {
+  it("a function whose only statement returns an empty literal is flagged at any size", async () => {
+    const dir = tmpDir("cr-sole-");
+    fs.writeFileSync(path.join(dir, "orders.ts"), "export function getCustomerOrders() {\n  return [];\n}\n");
+    fs.writeFileSync(path.join(dir, "nothing.ts"), "export function getNothing(): null {\n  return null;\n}\n");
+    fs.writeFileSync(
+      path.join(dir, "wide.ts"),
+      "export function lookup(\n  alpha: string,\n  beta: string,\n  gamma: string,\n  delta: string,\n" +
+        "  epsilon: string,\n  zeta: string,\n  eta: string,\n  theta: string\n): null {\n  return null;\n}\n"
+    );
+    fs.writeFileSync(
+      path.join(dir, "legit.ts"),
+      "export function pick(flag: boolean): number[] {\n  if (!flag) return [];\n  return [1, 2, 3];\n}\n" +
+        "export function total(): number {\n  return computeTotal();\n}\n" +
+        "function computeTotal(): number {\n  return 42;\n}\n"
+    );
+    const r = await analyzeRoot(dir, NO_PASSES);
+    const ph = (name: string) => (kinds(fileResult(r, name)).get("placeholder_return") ?? []).length;
+    assert.equal(ph("orders.ts"), 1);
+    assert.equal(ph("nothing.ts"), 1);
+    assert.equal(ph("wide.ts"), 1);
+    assert.equal(ph("legit.ts"), 0);
+    fs.rmSync(dir, { recursive: true });
+  });
+});
+
+describe("worst-file readiness", () => {
+  it("summary reports the minimum per-file readiness next to the weighted average", async () => {
+    const dir = tmpDir("cr-worst-");
+    const clean: string[] = [];
+    for (let i = 0; i < 50; i++) {
+      clean.push(`export function fn${i}(x: number): number {\n  const y = x + ${i};\n  return y * 2;\n}\n`);
+    }
+    fs.writeFileSync(path.join(dir, "clean.ts"), clean.join("\n"));
+    fs.writeFileSync(path.join(dir, "bad.ts"), "export function a(): void {\n}\n\nexport function b(): void {\n}\n");
+    const r = await analyzeRoot(dir, NO_PASSES);
+    assert.equal(r.summary.minReadinessFile, "bad.ts");
+    assert.equal(r.summary.minReadiness, 76);
+    assert.ok(r.summary.readiness > r.summary.minReadiness);
+    fs.rmSync(dir, { recursive: true });
+  });
+});
+
 describe("no vacuous passes", () => {
   it("a file with syntax errors yields a parse_error finding and fails the gate", async () => {
     const dir = tmpDir("cr-parse-");

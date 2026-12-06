@@ -2,9 +2,13 @@
 
 **Stop AI coding agents from declaring unfinished code done.**
 
+CodeReady doesn't clean up slop after the fact. It runs while you code and stops slop from being called done in the first place.
+
+**Write. Verify. Correct. Continue.**
+
 CodeReady is a fast, deterministic quality gate for coding agents — Codex, Claude Code, and others. It checks the tree an agent leaves behind for stubs, placeholder returns, empty exception handlers, and self-admitted TODO markers, and returns a pass/fail verdict. It makes no AI calls of its own — no API keys, no inference costs: an independent, deterministic check on the work, not another model asked to review the first one.
 
-A code-quality gate only works if it runs every time — before every “done”, not just in CI. CodeReady is a local CLI and MCP gate built to be run that often: it answers in seconds. Its own 8,465-line source analyzes in ~1 second on a modest dev box, and a full audit of this repository takes ~4 seconds. Checks that take minutes to answer tend to be run later, then rarely, then not at all.
+A code-quality gate only works if it runs every time — before every “done”, not just in CI. CodeReady is a local CLI and MCP gate built to be run that often: it answers in seconds. Its own 9,129-line source analyzes in ~1 second on a modest dev box, and a full audit of this repository takes ~4 seconds. Checks that take minutes to answer tend to be run later, then rarely, then not at all.
 
 Deterministic code quality and completeness metrics. No network, no models, no guessing: same tree in, byte-identical JSON out.
 
@@ -37,10 +41,10 @@ Sample run on CodeReady's own `src/` (`node dist/cli.js analyze ./src --no-exter
 
 ```text
 codeready analyze .../codeready/src
-gate: PASS   input: 5016d1a99dba4078
-files: 36   loc: 8465   functions: 888
-cyclomatic: avg 2.87, max 10   cognitive: avg 2.31, max 10
-readiness: 100/100
+gate: PASS   input: c88702d13b610121
+files: 36   loc: 9129   functions: 948
+cyclomatic: avg 2.84, max 10   cognitive: avg 2.26, max 10
+readiness: 100/100   worst file: 100/100 (cli.ts)
 findings: redundant_comment=9
 ```
 
@@ -66,7 +70,7 @@ The server runs locally and makes no network or AI calls.
 
 ```sh
 codeready analyze <path> [--json] [--sarif] [--top N] [--task T]
-         [--with ruff,mypy] [--without eslint] [--no-external]
+         [--with ruff,mypy] [--without eslint] [--no-external] [--allow-local-tools]
 codeready audit <path> [--json]
 codeready hotspots <path> [--top N] [--json]
 codeready compare <before> <after> --task <task> [--json]
@@ -119,8 +123,15 @@ installed fails the gate too), `advisory` (reported, soft),
 Project-local binaries (`.venv`, `node_modules/.bin`, `vendor/bin`) are
 never executed by default — analyzing an unfamiliar tree must not run that
 tree's code. When one is found but skipped, the run says so. To use
-project-local tools on a tree you trust, set `"allowLocalBinaries": true`
-in `codeready.json` or pass `--allow-local-tools`.
+project-local tools on a tree you trust, pass `--allow-local-tools` or set
+`CODEREADY_ALLOW_LOCAL_TOOLS=1`. A tree's own `codeready.json` can request
+local binaries with `"allowLocalBinaries": true`, but a tree cannot
+authorize execution of its own code, so the request alone is ignored.
+
+External tools load the analyzed tree's own configuration and plugins —
+that is how ESLint and friends work. When scanning a tree you do not
+trust, run with `--no-external`, or in a sandbox, so no tree-supplied
+code executes at all.
 `--sarif` emits SARIF 2.1.0 for GitHub code scanning; see
 `examples/github-action.yml` for a PR-gate workflow.
 
@@ -176,17 +187,26 @@ job was left unfinished:
 - **stub** — `pass`-only / `...` / `raise NotImplementedError` bodies, empty `{}` bodies, docstring-only bodies, `throw new Error("not implemented")`
 - **satd** — `TODO` / `FIXME` / `HACK` / `XXX` markers in comments
 - **empty_catch** — exception handlers that swallow silently
-- **placeholder_return** — `return {}` / `return []` in non-trivial functions
+- **placeholder_return** — `return {}` / `return []` in non-trivial functions, and any function whose only statement returns an empty literal (`[]`, `{}`, `null`, `""`, …)
 
-Deliberate no-ops are respected, not flagged: a body with an explanatory
-comment ("best effort, ignore"), `@abstractmethod`s, and idiomatic empty TS
-constructors are not stubs. A `# TODO` comment is never an explanation.
+Deliberate no-ops are respected, not flagged — but the comment has to say
+so: an explicit marker ("deliberately empty", "deliberate no-op") exempts
+an empty body, while an ordinary descriptive comment does not. Empty
+exception handlers accept an explanatory comment ("best effort, ignore").
+`@abstractmethod`s and idiomatic empty TS constructors are not stubs.
+A `# TODO` comment is never an explanation.
 
 **Readiness score** (0–100, per file, LOC-weighted for the repo):
 
 ```
 readiness = max(0, 100 − 12·stubs − 4·satd − 6·empty_catch − 4·placeholder_returns)
 ```
+
+The repo-level score is a size-weighted aggregate across files, not a
+probability that the work is complete — a small unfinished file barely
+moves it. Reports therefore print the worst file's readiness next to the
+headline number, and the JSON and MCP verdicts carry `minReadiness` and
+`minReadinessFile` alongside it.
 
 ## Clean Code checks (Uncle Bob, evidence tier `[lore]`)
 

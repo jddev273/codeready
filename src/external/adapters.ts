@@ -359,9 +359,15 @@ function mapTscFindingsToRoot(findings: Finding[], tscCwd: string, root: string)
   return out;
 }
 
-function extractToolError(res: ExecResult, timeoutMs: number): string | undefined {
+function extractToolError(res: ExecResult, timeoutMs: number, findingsCount: number): string | undefined {
+  // A timeout or a spawn failure means the scan never completed: the error
+  // stands even when partial output parsed into findings. A partial scan
+  // must not be indistinguishable from a completed one.
   if (res.timedOut) return `timed out after ${timeoutMs}ms (partial output parsed)`;
   if (res.spawnError) return `failed to run: ${res.spawnError.slice(0, 200)}`;
+  // Linters exit non-zero when they report diagnostics, so exit status and
+  // stderr are only error signals when nothing parseable came back.
+  if (findingsCount > 0) return undefined;
   const stderrFirst = res.stderr.split("\n")[0].trim();
   if (stderrFirst) return `exited ${res.exitCode}: ${stderrFirst.slice(0, 200)}`;
   return res.exitCode !== 0 ? `exited with code ${res.exitCode} and no parseable output` : undefined;
@@ -394,6 +400,6 @@ export async function runTool(input: ToolRunInput): Promise<ToolRunOutput> {
   });
   const parsed = parserForTool(input.tool)(res.stdout, cwd);
   const findings = input.tool === "tsc" ? mapTscFindingsToRoot(parsed, cwd, input.root) : parsed;
-  const error = findings.length === 0 ? extractToolError(res, input.timeoutMs) : undefined;
+  const error = extractToolError(res, input.timeoutMs, findings.length);
   return { version, findings, durationMs: Date.now() - start, ...(error ? { error } : {}) };
 }

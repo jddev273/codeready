@@ -318,6 +318,17 @@ def intent():
       detail: "",
     });
   });
+
+  it("an ordinary descriptive comment does NOT exempt a pass-only body", async () => {
+    const m = await analyze(`def pay():
+    # Handle payment processing.
+    pass
+`);
+    assert.deepEqual(pythonAdapter.isStubBody(one(m, "pay").raw), {
+      stub: true,
+      detail: "pass-only body",
+    });
+  });
 });
 
 describe("python catches", () => {

@@ -104,8 +104,22 @@ export function resolveMode(
   return taskOver?.tools?.[id] ?? config.tools?.[id]?.mode ?? DEFAULT_MODES[name];
 }
 
-/** Whether project-local tool binaries (.venv, node_modules/.bin, vendor/bin) may be executed. Default false: PATH only — analyzing an unfamiliar tree must not run that tree's code. */
-export function localBinariesAllowed(config: CodeReadyConfig): boolean {
+/**
+ * Whether project-local tool binaries (.venv, node_modules/.bin, vendor/bin)
+ * may be executed. Default false: PATH only — analyzing an unfamiliar tree
+ * must not run that tree's code. Only caller-side opt-ins count: the
+ * `--allow-local-tools` flag (threaded through as `options.optIn`) or the
+ * CODEREADY_ALLOW_LOCAL_TOOLS=1 environment variable. The analyzed tree's
+ * own codeready.json can request local binaries via "allowLocalBinaries",
+ * but a tree cannot authorize execution of its own code, so that request
+ * alone is never sufficient.
+ */
+export function localBinariesAllowed(options?: { optIn?: boolean }): boolean {
+  return options?.optIn === true || process.env.CODEREADY_ALLOW_LOCAL_TOOLS === "1";
+}
+
+/** True when the analyzed tree's config requests project-local binaries (a request, never an authorization). */
+export function repoRequestsLocalBinaries(config: CodeReadyConfig): boolean {
   return config.allowLocalBinaries === true;
 }
 

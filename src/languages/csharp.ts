@@ -27,7 +27,7 @@
 //   literals ("""). SQL in raw strings is misparsed as C# statements, producing
 //   phantom local functions. discover() skips local_function_statement nodes
 //   in files containing """ (see NOTES.md).
-import { LangAdapter, RawFunction, SyntaxNode, SyntaxTree, nodeText, ancestor, hasChildMatching, hasIntentComment, isInterfaceOwned, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment } from "./adapter";
+import { LangAdapter, RawFunction, SyntaxNode, SyntaxTree, nodeText, ancestor, hasChildMatching, hasIntentComment, hasExplicitNoopComment, isInterfaceOwned, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment } from "./adapter";
 
 export const CSHARP_WASM = "tree-sitter-c_sharp.wasm";
 export const CSHARP_EXTENSIONS = [".cs"];
@@ -391,7 +391,7 @@ export const csharpAdapter: LangAdapter = {
   isStubBody(fn: RawFunction): { stub: boolean; detail: string } {
     const body = this.bodyOf(fn);
     if (!body || fn.node.type === "constructor_declaration") return { stub: false, detail: "" };
-    if (hasIntentComment(fn.node)) return { stub: false, detail: "" };
+    if (hasExplicitNoopComment(fn.node)) return { stub: false, detail: "" };
     return isCsBlockStub(body);
   },
 

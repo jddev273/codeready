@@ -73,7 +73,7 @@ function parseFlags(args: string[]): CliFlags {
       withTools: csvFlag(args, "--with"),
       withoutTools: csvFlag(args, "--without"),
       skipExternal: args.includes("--no-external"),
-      // Absent flag stays undefined so codeready.json's allowLocalBinaries governs.
+      // Absent flag stays undefined; CODEREADY_ALLOW_LOCAL_TOOLS=1 is the other caller-side opt-in. A tree's own codeready.json can request local binaries but never authorize them.
       allowLocalTools: args.includes("--allow-local-tools") ? true : undefined,
     },
   };

@@ -166,6 +166,8 @@ interface GateEvalCtx {
   task: CompareTask;
   after: AnalysisResult;
   afterMissingRequired: number;
+  afterParseErrors: number;
+  afterNoAnalyzable: number;
   newSevereCount: number;
   complexityDelta: number;
   cognitiveDelta: number;
@@ -216,13 +218,32 @@ function failOnMissingRequired(ctx: GateEvalCtx, fail: (r: string) => void): voi
   );
 }
 
+// Analysis validity is not a regression delta either: an after snapshot
+// that could not be parsed, or contains nothing analyzable, was never
+// actually verified — it fails even when the before snapshot was identical.
+function failOnInvalidAfter(ctx: GateEvalCtx, fail: (r: string) => void): void {
+  failOnMissingRequired(ctx, fail);
+  if (ctx.afterParseErrors > 0) {
+    fail(
+      `${ctx.afterParseErrors} parse error(s) in the after snapshot (parse_error) — ` +
+        `an unparseable tree fails the comparison regardless of the diff`
+    );
+  }
+  if (ctx.afterNoAnalyzable > 0) {
+    fail(
+      `the after snapshot contains no analyzable files (no_analyzable_files) — ` +
+        `an empty tree fails the comparison regardless of the diff`
+    );
+  }
+}
+
 function evaluateTaskGate(ctx: GateEvalCtx): GateResult {
   const reasons: string[] = [];
   let verdict: GateVerdict = "pass";
   const fail = (r: string) => { verdict = "fail"; reasons.push(r); };
   const warn = (r: string) => { if (verdict === "pass") verdict = "warning"; reasons.push(r); };
 
-  failOnMissingRequired(ctx, fail);
+  failOnInvalidAfter(ctx, fail);
   if (ctx.task === "feature_addition") evalFeatureTask(ctx, fail, warn);
   else if (ctx.task === "refactor") evalRefactorTask(ctx, fail);
   else if (ctx.task === "bugfix" && ctx.newSevereCount > 0) {
@@ -257,11 +278,30 @@ function buildGateInput(ctx: {
     stubs: after.summary.findings.stub - before.summary.findings.stub,
     satd: after.summary.findings.satd - before.summary.findings.satd,
   };
-  const gate = evaluateTaskGate({
-    task, after, afterMissingRequired: after.summary.findings.missing_required_tool,
-    newSevereCount: newSevere.length, ...deltas, completenessDelta, resolvedCount: resolvedFindings.length,
+  const gate = evaluateGate({
+    after, task, deltas, newSevereCount: newSevere.length, completenessDelta,
+    resolvedCount: resolvedFindings.length,
   });
   return { newFindings, resolvedFindings, completenessDelta, gate };
+}
+
+function evaluateGate(ctx: {
+  after: AnalysisResult;
+  task: CompareTask;
+  deltas: ReturnType<typeof computeComplexityDeltas>;
+  newSevereCount: number;
+  completenessDelta: { stubs: number; satd: number };
+  resolvedCount: number;
+}): GateResult {
+  const { after, task, deltas } = ctx;
+  return evaluateTaskGate({
+    task, after,
+    afterMissingRequired: after.summary.findings.missing_required_tool,
+    afterParseErrors: after.summary.findings.parse_error,
+    afterNoAnalyzable: after.summary.findings.no_analyzable_files,
+    newSevereCount: ctx.newSevereCount, ...deltas,
+    completenessDelta: ctx.completenessDelta, resolvedCount: ctx.resolvedCount,
+  });
 }
 
 /** Compare before/after analyses and compute the task-aware gate verdict. */

@@ -15,7 +15,7 @@
 //   raise NotImplementedError).
 // - Placeholder returns: empty slice/map composites (`[]T{}`, `map[K]V{}`).
 //   `return nil` is an idiomatic nullable contract, not a placeholder.
-import { LangAdapter, RawFunction, SyntaxNode, SyntaxTree, nodeText, ancestor, hasIntentComment, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment } from "./adapter";
+import { LangAdapter, RawFunction, SyntaxNode, SyntaxTree, nodeText, ancestor, hasIntentComment, hasExplicitNoopComment, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment } from "./adapter";
 
 export const GO_WASM = "tree-sitter-go.wasm";
 export const GO_EXTENSIONS = [".go"];
@@ -247,7 +247,7 @@ export const goAdapter: LangAdapter = {
   isStubBody(fn: RawFunction): { stub: boolean; detail: string } {
     const body = this.bodyOf(fn);
     if (!body) return { stub: false, detail: "" };
-    if (hasIntentComment(fn.node)) return { stub: false, detail: "" };
+    if (hasExplicitNoopComment(fn.node)) return { stub: false, detail: "" };
     const stmts = (body.namedChildren as SyntaxNode[]).filter((s) => s.type !== "comment");
     if (stmts.length === 0) return { stub: true, detail: "empty body" };
     if (stmts.length === 1) {

@@ -35,6 +35,37 @@ const AFTER_REFACTOR = `def handle(items):
     return sum(i for i in items if i > 0)
 `;
 
+describe("compare validity gate", () => {
+  const OPTS = { skipExternal: true, skipChurn: true, skipCoverage: true } as const;
+
+  it("identical parse errors in both snapshots fail the comparison", async () => {
+    const dir = tmpDir();
+    const b = path.join(dir, "before");
+    const a = path.join(dir, "after");
+    fs.mkdirSync(b);
+    fs.mkdirSync(a);
+    const broken = "export function f( { return 1;\nconst x = ;\n";
+    fs.writeFileSync(path.join(b, "broken.ts"), broken);
+    fs.writeFileSync(path.join(a, "broken.ts"), broken);
+    const c = compareAnalyses(await analyzeRoot(b, OPTS), await analyzeRoot(a, OPTS), "feature_addition");
+    assert.equal(c.gate.verdict, "fail");
+    assert.ok(c.gate.reasons.some((r) => r.includes("parse_error")));
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it("two empty trees fail the comparison", async () => {
+    const dir = tmpDir();
+    const b = path.join(dir, "before");
+    const a = path.join(dir, "after");
+    fs.mkdirSync(b);
+    fs.mkdirSync(a);
+    const c = compareAnalyses(await analyzeRoot(b, OPTS), await analyzeRoot(a, OPTS), "feature_addition");
+    assert.equal(c.gate.verdict, "fail");
+    assert.ok(c.gate.reasons.some((r) => r.includes("no_analyzable_files")));
+    fs.rmSync(dir, { recursive: true });
+  });
+});
+
 describe("compare gate", () => {
   it("feature_addition fails on new stub", async () => {
     const dir = tmpDir();

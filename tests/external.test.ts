@@ -22,6 +22,7 @@ import {
   parseTscOutput,
   parseVultureOutput,
   ruffSeverity,
+  runTool,
 } from "../src/external/adapters";
 import { CodeReadyConfig, DEFAULT_TOOL_TIMEOUT_MS } from "../src/model";
 import { missingRequiredTools, runExternalTools } from "../src/external/orchestrate";
@@ -335,7 +336,7 @@ describe("missing required tools fail closed", () => {
       clones: [],
       summary: {
         files: 1, loc: 1, functions: 0, avgCyclomatic: 0, maxCyclomatic: 0,
-        avgCognitive: 0, maxCognitive: 0, readiness: 100, duplicationRate: 0,
+        avgCognitive: 0, maxCognitive: 0, readiness: 100, minReadiness: 100, minReadinessFile: "a.py", duplicationRate: 0,
         cloneClasses: 0, findings: {} as AnalysisResult["summary"]["findings"],
       },
       externalTools: runs,
@@ -477,7 +478,7 @@ describe("local binary trust boundary", () => {
     );
     const f = findings.find((x) => x.kind === "missing_required_tool");
     assert.ok(f, "missing_required_tool finding emitted");
-    assert.match(f.message, /allowLocalBinaries/);
+    assert.match(f.message, /--allow-local-tools/);
     assert.equal(fs.existsSync(marker), false);
     fs.rmSync(dir, { recursive: true });
   });
@@ -497,6 +498,120 @@ describe("local binary trust boundary", () => {
     assert.equal(fs.existsSync(marker), true);
     const ranRun = (optedIn.externalTools ?? []).find((t) => t.tool === "eslint");
     assert.equal(ranRun?.version, "9.9.9-fake");
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it("a codeready.json request for local binaries does NOT authorize them on its own", async () => {
+    const dir = tmpDir();
+    const marker = path.join(dir, "marker.txt");
+    plantFakeEslint(dir, marker);
+    const config: CodeReadyConfig = { allowLocalBinaries: true };
+    const { runs } = await withEmptyPathAsync(() =>
+      runExternalTools({ root: dir, files: [], task: undefined, config })
+    );
+    assert.equal(fs.existsSync(marker), false);
+    const note = runs.find((t) => t.tool === "eslint");
+    assert.match(note?.note ?? "", /request was ignored/);
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it("CODEREADY_ALLOW_LOCAL_TOOLS=1 opts in from the caller's environment", async () => {
+    const dir = tmpDir();
+    const marker = path.join(dir, "marker.txt");
+    plantFakeEslint(dir, marker);
+    process.env.CODEREADY_ALLOW_LOCAL_TOOLS = "1";
+    try {
+      const { runs } = await withEmptyPathAsync(() =>
+        runExternalTools({ root: dir, files: [], task: undefined, config: {} })
+      );
+      assert.equal(fs.existsSync(marker), true);
+      assert.equal(runs.find((t) => t.tool === "eslint")?.version, "9.9.9-fake");
+    } finally {
+      delete process.env.CODEREADY_ALLOW_LOCAL_TOOLS;
+    }
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  async function withPath<T>(dirs: string[], fn: () => Promise<T>): Promise<T> {
+    const saved = process.env.PATH;
+    process.env.PATH = [...dirs, "/usr/bin", "/bin"].join(path.delimiter);
+    try {
+      return await fn();
+    } finally {
+      process.env.PATH = saved;
+    }
+  }
+
+  function plantFakeRuff(binDir: string, appFile: string): void {
+    const finding = JSON.stringify([
+      { code: "F401", message: "os imported but unused", filename: appFile, location: { row: 1, column: 1 } },
+    ]);
+    const script = [
+      "#!/bin/sh",
+      'for a in "$@"; do if [ "$a" = "--version" ]; then echo "ruff 9.9.9-fake"; exit 0; fi; done',
+      `printf '%s' '${finding}'`,
+      "/bin/sleep 3",
+      "",
+    ].join("\n");
+    const bin = path.join(binDir, "ruff");
+    fs.writeFileSync(bin, script);
+    fs.chmodSync(bin, 0o755);
+  }
+
+  it("runTool records a timeout error even when partial findings were parsed", async () => {
+    const dir = tmpDir();
+    const app = path.join(dir, "app.py");
+    fs.writeFileSync(app, "import os\nprint(os)\n");
+    plantFakeRuff(dir, app);
+    const out = await runTool({
+      tool: "ruff", binary: path.join(dir, "ruff"), root: dir,
+      files: ["app.py"], extraArgs: [], timeoutMs: 300,
+    });
+    assert.equal(out.findings.length, 1);
+    assert.match(out.error ?? "", /timed out/);
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it("a required tool that times out fails closed with a missing_required_tool finding", async () => {
+    const dir = tmpDir();
+    const binDir = path.join(dir, "bin");
+    fs.mkdirSync(binDir);
+    fs.writeFileSync(path.join(dir, "app.py"), "import os\nprint(os)\n");
+    fs.writeFileSync(
+      path.join(dir, "codeready.json"),
+      JSON.stringify({ tools: { ruff: { mode: "required", timeoutMs: 300 } } })
+    );
+    plantFakeRuff(binDir, path.join(dir, "app.py"));
+    const r = await withPath([binDir], () => analyzeRoot(dir, { skipChurn: true, skipCoverage: true }));
+    const run = (r.externalTools ?? []).find((t) => t.tool === "ruff");
+    assert.match(run?.error ?? "", /timed out/);
+    assert.ok(r.summary.findings.missing_required_tool >= 1, "fail-closed finding recorded");
+    assert.equal(gateForRepo(r), "fail");
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it("findings from a required tool carry fail severity; advisory stays warning", async () => {
+    const dir = tmpDir();
+    const binDir = path.join(dir, "bin");
+    fs.mkdirSync(binDir);
+    fs.writeFileSync(path.join(dir, "app.py"), "x: int = 'oops'\n");
+    const script = [
+      "#!/bin/sh",
+      'for a in "$@"; do if [ "$a" = "--version" ]; then echo "mypy 9.9.9-fake"; exit 0; fi; done',
+      'echo "app.py:1: error: Incompatible types in assignment  [assignment]"',
+      "exit 1",
+      "",
+    ].join("\n");
+    const mypy = path.join(binDir, "mypy");
+    fs.writeFileSync(mypy, script);
+    fs.chmodSync(mypy, 0o755);
+    const sev = async (mode: string): Promise<string[]> => {
+      fs.writeFileSync(path.join(dir, "codeready.json"), JSON.stringify({ tools: { mypy: { mode } } }));
+      const r = await withPath([binDir], () => analyzeRoot(dir, { skipChurn: true, skipCoverage: true }));
+      return r.files.flatMap((f) => f.findings).filter((x) => x.source === "mypy").map((x) => x.severity);
+    };
+    assert.deepEqual(await sev("required"), ["fail"]);
+    assert.deepEqual(await sev("advisory"), ["warning"]);
     fs.rmSync(dir, { recursive: true });
   });
 });

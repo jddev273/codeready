@@ -1,5 +1,5 @@
 // TypeScript/JavaScript adapter (tree-sitter-typescript / tree-sitter-javascript 0.20.x).
-import { LangAdapter, RawFunction, SyntaxNode, SyntaxTree, nodeId, nodeText, ancestor, hasIntentComment, inferredName, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment, insideGuardIf } from "./adapter";
+import { LangAdapter, RawFunction, SyntaxNode, SyntaxTree, nodeId, nodeText, ancestor, hasIntentComment, hasExplicitNoopComment, inferredName, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment, insideGuardIf } from "./adapter";
 
 export const TYPESCRIPT_WASM = "tree-sitter-typescript.wasm";
 // The adapter also serves JavaScript (parsers.ts maps .js/.jsx/.mjs/.cjs to it).
@@ -344,7 +344,7 @@ export const typescriptAdapter: LangAdapter = {
     if (!body || body.type !== "statement_block" || fn.name === "constructor") {
       return { stub: false, detail: "" };
     }
-    if (hasIntentComment(fn.node)) return { stub: false, detail: "" };
+    if (hasExplicitNoopComment(fn.node)) return { stub: false, detail: "" };
     const stmts = (body.namedChildren as SyntaxNode[]).filter((s) => s.type !== "comment");
     if (stmts.length === 0) return { stub: true, detail: "empty body" };
     if (stmts.length === 1 && stmts[0].type === "throw_statement" && /not implemented/i.test(nodeText(stmts[0]))) {

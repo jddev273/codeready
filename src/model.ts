@@ -151,6 +151,9 @@ export interface RepoSummary {
   avgCognitive: number;
   maxCognitive: number;
   readiness: number;
+  /** Lowest per-file readiness and the file it belongs to: the floor the size-weighted headline average can hide. */
+  minReadiness: number;
+  minReadinessFile: string;
   duplicationRate: number;
   cloneClasses: number;
   findings: Record<FindingKind, number>;
