@@ -1,5 +1,6 @@
 {
   "ignore": ["^tests/fixtures/"],
+  "allowLocalBinaries": true,
   "tools": {
     "ruff": { "mode": "required" },
     "tsc": { "mode": "required" }

@@ -194,7 +194,8 @@ function placeOrphanFindings(
 const ALL_KINDS: FindingKind[] = [
   "satd", "stub", "empty_catch", "placeholder_return",
   "long_method", "magic_number", "unreachable_code", "unused_function",
-  "duplication", "external", "missing_required_tool", "hardcoded_secret", "dangerous_call",
+  "duplication", "external", "missing_required_tool", "parse_error", "no_analyzable_files",
+  "hardcoded_secret", "dangerous_call",
   "sql_injection", "bare_except", "high_coupling", "uncovered_complex",
   "missing_docstring", "dead_code", "god_class", "deep_hierarchy",
   "long_function", "many_params", "flag_argument", "commented_out_code",
@@ -233,7 +234,7 @@ export function summarizeRepo(
     maxCyclomatic: s.maxCyclomatic,
     avgCognitive: s.fnCount ? Math.round((s.cogSum / s.fnCount) * 100) / 100 : 0,
     maxCognitive: s.maxCognitive,
-    readiness: s.loc ? Math.round(s.readinessSum / s.loc) : 100,
+    readiness: s.loc ? Math.round(s.readinessSum / s.loc) : 0,
     duplicationRate, cloneClasses, findings: s.findings,
   };
 }

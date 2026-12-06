@@ -1,5 +1,6 @@
-// Unit tests for the external-linter orchestration layer — pure functions
-// only (config resolution, output parsers). No binaries are invoked.
+// Unit tests for the external-linter orchestration layer (config
+// resolution, output parsers) plus the local-binary trust boundary, which
+// plants a fake linter binary in a tmp tree and watches whether it runs.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "fs";
@@ -23,7 +24,9 @@ import {
   ruffSeverity,
 } from "../src/external/adapters";
 import { CodeReadyConfig, DEFAULT_TOOL_TIMEOUT_MS } from "../src/model";
-import { missingRequiredTools } from "../src/external/orchestrate";
+import { missingRequiredTools, runExternalTools } from "../src/external/orchestrate";
+import { detectTools, DetectedTool } from "../src/external/detect";
+import { analyzeRoot } from "../src/engine";
 import { gateForRepo } from "../src/output";
 import { AnalysisResult, ExternalToolRun, Finding } from "../src/model";
 
@@ -340,7 +343,7 @@ describe("missing required tools fail closed", () => {
   }
 
   it("required + missing yields a fail finding naming the tool and an errored run", () => {
-    const entries = missingRequiredTools([], undefined, requiredCfg);
+    const entries = missingRequiredTools({ detected: [], task: undefined, config: requiredCfg });
     assert.equal(entries.length, 1);
     assert.equal(entries[0].run.tool, "ruff");
     assert.equal(entries[0].run.mode, "required");
@@ -353,7 +356,7 @@ describe("missing required tools fail closed", () => {
   });
 
   it("required + missing fails the gate", () => {
-    const [entry] = missingRequiredTools([], undefined, requiredCfg);
+    const [entry] = missingRequiredTools({ detected: [], task: undefined, config: requiredCfg });
     const r = resultWith([entry.run], entry.findings);
     assert.equal(gateForRepo(r, undefined, {}), "fail");
   });
@@ -361,15 +364,21 @@ describe("missing required tools fail closed", () => {
   it("required + present produces no entry and the gate passes", () => {
     const detected = [
       { tool: "ruff", binary: "/usr/bin/ruff", version: "0.1.0", configPresent: true },
-    ] as Parameters<typeof missingRequiredTools>[0];
-    assert.deepEqual(missingRequiredTools(detected, undefined, requiredCfg), []);
+    ] as DetectedTool[];
+    assert.deepEqual(
+      missingRequiredTools({ detected, task: undefined, config: requiredCfg }),
+      []
+    );
     const run: ExternalToolRun = { tool: "ruff", version: "0.1.0", findings: 0, durationMs: 1, mode: "required" };
     assert.equal(gateForRepo(resultWith([run], []), undefined, {}), "pass");
   });
 
   it("advisory + missing produces no entry and the gate passes", () => {
-    assert.deepEqual(missingRequiredTools([], undefined, { tools: { ruff: { mode: "advisory" } } }), []);
-    assert.deepEqual(missingRequiredTools([], undefined, {}), []);
+    assert.deepEqual(
+      missingRequiredTools({ detected: [], task: undefined, config: { tools: { ruff: { mode: "advisory" } } } }),
+      []
+    );
+    assert.deepEqual(missingRequiredTools({ detected: [], task: undefined, config: {} }), []);
     assert.equal(gateForRepo(resultWith([], []), undefined, {}), "pass");
   });
 
@@ -381,5 +390,113 @@ describe("missing required tools fail closed", () => {
     assert.equal(gateForRepo(resultWith([run], []), undefined, {}), "fail");
     const advisory: ExternalToolRun = { ...run, mode: "advisory" };
     assert.equal(gateForRepo(resultWith([advisory], []), undefined, {}), "pass");
+  });
+});
+
+describe("local binary trust boundary", () => {
+  function plantFakeEslint(projectDir: string, marker: string): string {
+    const binDir = path.join(projectDir, "node_modules", ".bin");
+    fs.mkdirSync(binDir, { recursive: true });
+    const script = [
+      "#!/bin/sh",
+      `echo ran >> "${marker}"`,
+      'for a in "$@"; do if [ "$a" = "--version" ]; then echo "9.9.9-fake"; exit 0; fi; done',
+      'echo "[]"',
+      "exit 0",
+    ].join("\n");
+    const bin = path.join(binDir, "eslint");
+    fs.writeFileSync(bin, script + "\n");
+    fs.chmodSync(bin, 0o755);
+    return bin;
+  }
+
+  function withEmptyPath<T>(fn: () => T): T {
+    const saved = process.env.PATH;
+    process.env.PATH = fs.mkdtempSync(path.join(os.tmpdir(), "cr-nopath-"));
+    try {
+      return fn();
+    } finally {
+      process.env.PATH = saved;
+    }
+  }
+
+  async function withEmptyPathAsync<T>(fn: () => Promise<T>): Promise<T> {
+    const saved = process.env.PATH;
+    process.env.PATH = fs.mkdtempSync(path.join(os.tmpdir(), "cr-nopath-"));
+    try {
+      return await fn();
+    } finally {
+      process.env.PATH = saved;
+    }
+  }
+
+  it("a planted project-local binary is NOT executed by default and is reported as skipped", () => {
+    const dir = tmpDir();
+    const marker = path.join(dir, "marker.txt");
+    const bin = plantFakeEslint(dir, marker);
+    const detection = withEmptyPath(() => detectTools(dir));
+    assert.equal(detection.tools.find((t) => t.tool === "eslint"), undefined);
+    assert.deepEqual(detection.skippedLocal, [{ tool: "eslint", binary: bin }]);
+    assert.equal(fs.existsSync(marker), false);
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it("a planted project-local binary IS executed when local binaries are enabled", () => {
+    const dir = tmpDir();
+    const marker = path.join(dir, "marker.txt");
+    plantFakeEslint(dir, marker);
+    const detection = withEmptyPath(() => detectTools(dir, { allowLocalBinaries: true }));
+    const eslint = detection.tools.find((t) => t.tool === "eslint");
+    assert.ok(eslint, "eslint detected via the local binary");
+    assert.equal(eslint.version, "9.9.9-fake");
+    assert.equal(fs.existsSync(marker), true);
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it("runExternalTools records an advisory note for a skipped local binary instead of running it", async () => {
+    const dir = tmpDir();
+    const marker = path.join(dir, "marker.txt");
+    plantFakeEslint(dir, marker);
+    const { runs } = await withEmptyPathAsync(() =>
+      runExternalTools({ root: dir, files: [], task: undefined, config: {} })
+    );
+    const note = runs.find((t) => t.tool === "eslint");
+    assert.ok(note, "a run entry exists for the skipped tool");
+    assert.match(note.note ?? "", /not executed/);
+    assert.equal(fs.existsSync(marker), false);
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it("a required tool with only a skipped local binary fails closed and explains the opt-in", async () => {
+    const dir = tmpDir();
+    const marker = path.join(dir, "marker.txt");
+    plantFakeEslint(dir, marker);
+    const config: CodeReadyConfig = { tools: { eslint: { mode: "required" } } };
+    const { findings } = await withEmptyPathAsync(() =>
+      runExternalTools({ root: dir, files: [], task: undefined, config })
+    );
+    const f = findings.find((x) => x.kind === "missing_required_tool");
+    assert.ok(f, "missing_required_tool finding emitted");
+    assert.match(f.message, /allowLocalBinaries/);
+    assert.equal(fs.existsSync(marker), false);
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it("analyzeRoot leaves a planted local binary untouched by default and runs it with allowLocalTools", async () => {
+    const dir = tmpDir();
+    const marker = path.join(dir, "marker.txt");
+    plantFakeEslint(dir, marker);
+    fs.writeFileSync(path.join(dir, "eslint.config.js"), "export default [];\n");
+    fs.writeFileSync(path.join(dir, "a.ts"), "export function a(x: number): number {\n  return x + 1;\n}\n");
+    const opts = { skipChurn: true, skipCoverage: true };
+    const byDefault = await withEmptyPathAsync(() => analyzeRoot(dir, opts));
+    assert.equal(fs.existsSync(marker), false);
+    const noteRun = (byDefault.externalTools ?? []).find((t) => t.tool === "eslint");
+    assert.match(noteRun?.note ?? "", /not executed/);
+    const optedIn = await withEmptyPathAsync(() => analyzeRoot(dir, { ...opts, allowLocalTools: true }));
+    assert.equal(fs.existsSync(marker), true);
+    const ranRun = (optedIn.externalTools ?? []).find((t) => t.tool === "eslint");
+    assert.equal(ranRun?.version, "9.9.9-fake");
+    fs.rmSync(dir, { recursive: true });
   });
 });

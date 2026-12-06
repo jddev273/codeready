@@ -7,7 +7,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { analyzeRoot } from "../src/engine";
-import { formatAnalyze, gateForRepo } from "../src/output";
+import { formatAnalyze, gateForRepo, toJsonResult } from "../src/output";
 import { getFileChurn } from "../src/git/churn";
 import { toSarif } from "../src/sarif";
 
@@ -127,5 +127,64 @@ describe("MCP stdio JSON-RPC server", () => {
     assert.equal(replies[2].result.tools.length, 5);
     assert.equal(replies[3].id, 4);
     assert.equal(replies[3].result.isError, true);
+  });
+
+  it("analyze returns a machine-readable structuredContent verdict and tools declare outputSchema", () => {
+    const dir = tmpDir("cr-mcp-structured-");
+    fs.writeFileSync(path.join(dir, "ok.py"), "def ok(x):\n    return x + 1\n");
+    const input = [
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+      JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "analyze", arguments: { path: dir } },
+      }),
+    ].join("\n") + "\n";
+
+    const res = spawnSync(process.execPath, [MCP_JS], { input, encoding: "utf8" });
+    assert.equal(res.status, 0);
+    const replies = res.stdout
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    assert.equal(replies.length, 3);
+    const analyzeDef = replies[1].result.tools.find((t: any) => t.name === "analyze");
+    assert.ok(analyzeDef.outputSchema, "analyze declares an outputSchema");
+    const sc = replies[2].result.structuredContent;
+    assert.ok(sc, "structuredContent present");
+    assert.equal(sc.gate, "pass");
+    assert.equal(sc.status, 0);
+    assert.equal(sc.readiness, 100);
+    assert.equal(typeof sc.findings.info, "number");
+    assert.equal(typeof sc.findings.warning, "number");
+    assert.equal(typeof sc.findings.fail, "number");
+    assert.ok(replies[2].result.content[0].text.includes("GATE"));
+    fs.rmSync(dir, { recursive: true });
+  });
+});
+
+describe("JSON output determinism", () => {
+  it("external-tool durations are excluded from JSON serialization", () => {
+    const base = {
+      tool: "codeready",
+      version: "0.2.3",
+      inputHash: "abc",
+      root: "/tmp/x",
+      files: [],
+      clones: [],
+      summary: {},
+    };
+    const mk = (durationMs: number) => ({
+      ...base,
+      externalTools: [
+        { tool: "ruff", version: "0.1.0", findings: 0, durationMs, mode: "advisory" },
+      ],
+    });
+    const a = JSON.stringify(toJsonResult(mk(5) as any));
+    const b = JSON.stringify(toJsonResult(mk(9876) as any));
+    assert.equal(a, b);
+    assert.ok(!a.includes("durationMs"));
   });
 });

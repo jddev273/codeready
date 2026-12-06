@@ -6,6 +6,66 @@ import { analyzeRoot, VERSION, AnalyzeOptions } from "./engine";
 import { formatAnalyze, formatAudit, formatHotspots, formatCompare, gateForRepo } from "./output";
 import { compareAnalyses, CompareTask } from "./compare";
 import { readTrends } from "./trend";
+import { AnalysisResult, GateVerdict } from "./model";
+
+/** Machine-readable gate verdict returned as MCP `structuredContent` next to the prose text. */
+export interface StructuredVerdict {
+  gate: GateVerdict;
+  status: number;
+  task?: string;
+  readiness?: number;
+  findings: { info: number; warning: number; fail: number };
+}
+
+const VERDICT_OUTPUT_SCHEMA = {
+  type: "object",
+  properties: {
+    gate: { type: "string", enum: ["pass", "warning", "fail"] },
+    status: { type: "number", description: "CLI exit-code equivalent: 0 pass, 1 warning, 2 fail" },
+    task: { type: "string" },
+    readiness: { type: "number" },
+    findings: {
+      type: "object",
+      properties: {
+        info: { type: "number" },
+        warning: { type: "number" },
+        fail: { type: "number" },
+      },
+      required: ["info", "warning", "fail"],
+    },
+  },
+  required: ["gate", "status", "findings"],
+};
+
+function exitEquivalent(v: GateVerdict): number {
+  return v === "pass" ? 0 : v === "warning" ? 1 : 2;
+}
+
+function severityCounts(r: AnalysisResult): StructuredVerdict["findings"] {
+  const counts = { info: 0, warning: 0, fail: 0 };
+  for (const f of r.files) for (const x of f.findings) counts[x.severity]++;
+  return counts;
+}
+
+function verdictResult(text: string, verdict: StructuredVerdict) {
+  return { content: [{ type: "text", text }], structuredContent: verdict };
+}
+
+function analysisVerdict(r: AnalysisResult, gate: GateVerdict, task?: string): StructuredVerdict {
+  return {
+    gate,
+    status: exitEquivalent(gate),
+    ...(task !== undefined ? { task } : {}),
+    readiness: r.summary.readiness,
+    findings: severityCounts(r),
+  };
+}
+
+function auditGate(r: AnalysisResult): GateVerdict {
+  const fc = r.summary.findings;
+  if (fc.stub > 0 || fc.parse_error > 0 || fc.no_analyzable_files > 0) return "fail";
+  return r.summary.readiness < 90 ? "warning" : "pass";
+}
 
 interface RpcRequest {
   jsonrpc: string;
@@ -24,11 +84,13 @@ function toolDef(spec: {
   description: string;
   properties: Record<string, unknown>;
   required: string[];
+  outputSchema?: Record<string, unknown>;
 }) {
   return {
     name: spec.name,
     description: spec.description,
     inputSchema: { type: "object", properties: spec.properties, required: spec.required },
+    ...(spec.outputSchema ? { outputSchema: spec.outputSchema } : {}),
   };
 }
 
@@ -40,24 +102,28 @@ const TOOLS = [
     description: "Run CodeReady metrics, smells, duplication, security, and external linters over a path.",
     properties: { ...PATH_PROP, task: { ...TASK_SCHEMA, description: "Task-aware gate strictness" } },
     required: ["path"],
+    outputSchema: VERDICT_OUTPUT_SCHEMA,
   }),
   toolDef({
     name: "audit",
     description: "Completeness audit: stubs, SATD, empty catches, placeholder returns. Returns readiness 0-100.",
     properties: PATH_PROP,
     required: ["path"],
+    outputSchema: VERDICT_OUTPUT_SCHEMA,
   }),
   toolDef({
     name: "hotspots",
     description: "Riskiest functions by complexity fused with git churn.",
     properties: { ...PATH_PROP, top: { type: "number", default: 10 } },
     required: ["path"],
+    outputSchema: VERDICT_OUTPUT_SCHEMA,
   }),
   toolDef({
     name: "compare",
     description: "Gate a change: compare before/after trees under a task policy.",
     properties: { before: { type: "string" }, after: { type: "string" }, task: TASK_SCHEMA },
     required: ["before", "after", "task"],
+    outputSchema: VERDICT_OUTPUT_SCHEMA,
   }),
   toolDef({
     name: "trend",
@@ -80,9 +146,8 @@ type ToolHandler = (args: any, opts: AnalyzeOptions) => Promise<unknown>;
 async function runAnalyzeTool(args: any, opts: AnalyzeOptions): Promise<unknown> {
   const r = await analyzeRoot(args.path, opts);
   const gate = gateForRepo(r, args.task);
-  return textResult(
-    `${formatAnalyze(r, 10, args.task)}\n\nGATE (${args.task ?? "default"}): ${gate.toUpperCase()}`
-  );
+  const text = `${formatAnalyze(r, 10, args.task)}\n\nGATE (${args.task ?? "default"}): ${gate.toUpperCase()}`;
+  return verdictResult(text, analysisVerdict(r, gate, args.task ?? "default"));
 }
 
 async function runTrendTool(args: any): Promise<unknown> {
@@ -98,13 +163,30 @@ async function runTrendTool(args: any): Promise<unknown> {
 
 const TOOL_HANDLERS: Record<string, ToolHandler> = {
   analyze: runAnalyzeTool,
-  audit: async (args, opts) => textResult(formatAudit(await analyzeRoot(args.path, opts))),
-  hotspots: async (args, opts) =>
-    textResult(formatHotspots(await analyzeRoot(args.path, opts), args.top ?? 10)),
+  audit: async (args, opts) => {
+    const r = await analyzeRoot(args.path, opts);
+    return verdictResult(formatAudit(r), analysisVerdict(r, auditGate(r)));
+  },
+  hotspots: async (args, opts) => {
+    const r = await analyzeRoot(args.path, opts);
+    return verdictResult(
+      formatHotspots(r, args.top ?? 10),
+      analysisVerdict(r, gateForRepo(r, args.task), args.task)
+    );
+  },
   compare: async (args, opts) => {
     const r1 = await analyzeRoot(args.before, opts);
     const r2 = await analyzeRoot(args.after, opts);
-    return textResult(formatCompare(compareAnalyses(r1, r2, args.task as CompareTask)));
+    const c = compareAnalyses(r1, r2, args.task as CompareTask);
+    const counts = { info: 0, warning: 0, fail: 0 };
+    for (const f of c.newFindings) counts[f.severity]++;
+    return verdictResult(formatCompare(c), {
+      gate: c.gate.verdict,
+      status: exitEquivalent(c.gate.verdict),
+      task: c.task,
+      readiness: c.after.readiness,
+      findings: counts,
+    });
   },
   trend: async (args) => runTrendTool(args),
 };

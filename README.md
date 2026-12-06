@@ -90,7 +90,7 @@ Exit codes: `0` pass, `1` warning, `2` fail — wire it into CI or an agent loop
 
 CodeReady does not reimplement linters — it calls them. When `ruff`,
 `eslint`, `mypy`, `tsc`, `vulture`, `phpstan`, or `phpcs` are installed
-(project-local `.venv`/`node_modules`/`vendor` first, then `PATH`), their
+(`PATH` only, by default), their
 JSON/text output is ingested, normalized into findings (`kind: "external"`,
 `evidence: "external"`, `source` + `ruleId` preserved), and folded into the gate. Installed tools run in parallel, so the gate's wall-clock stays close to the slowest single tool rather than the sum of all of them.
 
@@ -115,12 +115,21 @@ Configure in `codeready.json` (discovered by walking up from the target):
 Modes: `required` (failures fail the gate; a required tool that is not
 installed fails the gate too), `advisory` (reported, soft),
 `off`. CLI flags `--with` / `--without` / `--no-external` override config.
+
+Project-local binaries (`.venv`, `node_modules/.bin`, `vendor/bin`) are
+never executed by default — analyzing an unfamiliar tree must not run that
+tree's code. When one is found but skipped, the run says so. To use
+project-local tools on a tree you trust, set `"allowLocalBinaries": true`
+in `codeready.json` or pass `--allow-local-tools`.
 `--sarif` emits SARIF 2.1.0 for GitHub code scanning; see
 `examples/github-action.yml` for a PR-gate workflow.
 
 ## Security pass
 
-Deterministic, tree-sitter based (no new dependencies):
+Deterministic, tree-sitter based (no new dependencies). These are
+syntactic pattern checks over the parse tree — not data-flow or taint
+analysis: they flag suspicious shapes, they do not prove a path from
+source to sink.
 
 - **hardcoded_secret** — secret-shaped names (`*_key`, `password`, `token`…)
   bound to high-entropy literals. Paths, URLs, and namespaced labels
@@ -269,9 +278,11 @@ Faithful to Campbell where it matters, with documented judgment calls:
 ## Determinism
 
 No timestamps, no randomness, sorted output. `inputHash` (sha256 of sorted
-paths + contents) lets you verify a rerun. Tested: two runs are byte-identical.
-External tools are the exception: their findings depend on the tool version,
-which is recorded in `externalTools` — pin your linters for reproducible gates.
+paths + contents) lets you verify a rerun. Tested: two runs are byte-identical
+for the same tree at the same path — the JSON payload records the absolute
+`root` path, and external-tool findings depend on the installed tool
+versions, which are recorded in `externalTools`. Runtime timing metadata is
+excluded from the JSON output; pin your linters for reproducible gates.
 
 ## Clone-detection exclusions
 

@@ -108,7 +108,8 @@ function appendExternalAndSecurityLines(L: string[], r: AnalysisResult): void {
     const et = r.externalTools.map(
       (t) =>
         `${t.tool} ${t.version} (${t.findings} findings, ${t.durationMs}ms) [${t.mode}]` +
-        (t.error ? ` ERROR: ${t.error}` : "")
+        (t.error ? ` ERROR: ${t.error}` : "") +
+        (t.note ? ` NOTE: ${t.note}` : "")
     );
     L.push(`external: ${et.join("; ")}`);
   }
@@ -146,6 +147,19 @@ function appendHotspotsSection(L: string[], r: AnalysisResult, top: number): voi
     L.push(`  ${f.file}:${f.line} ${f.name}  cog=${f.cognitive} cc=${f.cyclomatic} loc=${f.loc}${hotspotFlag(f)}`);
   }
   L.push("");
+}
+
+/** Copy of an analysis result for JSON output, with runtime timing metadata removed so repeated runs of the same tree serialize byte-identically. */
+export function toJsonResult(r: AnalysisResult): unknown {
+  if (!r.externalTools) return r;
+  return {
+    ...r,
+    externalTools: r.externalTools.map((t) => {
+      const { durationMs, ...rest } = t;
+      void durationMs;
+      return rest;
+    }),
+  };
 }
 
 /** Format an analysis result as human-readable terminal text. */

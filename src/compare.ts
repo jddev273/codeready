@@ -25,30 +25,63 @@ function fnKey(f: FunctionMetrics): string {
   return `${f.file}::${f.className ?? ""}::${f.name}`;
 }
 
-function indexFunctions(r: AnalysisResult): Map<string, FunctionMetrics> {
-  const map = new Map<string, FunctionMetrics>();
+/** Group functions by key, retaining duplicates (overloads, duplicate declarations) in source order. */
+function indexFunctions(r: AnalysisResult): Map<string, FunctionMetrics[]> {
+  const map = new Map<string, FunctionMetrics[]>();
   for (const file of r.files) {
-    for (const fn of file.functions) map.set(fnKey(fn), fn);
+    for (const fn of file.functions) {
+      const arr = map.get(fnKey(fn)) ?? [];
+      arr.push(fn);
+      map.set(fnKey(fn), arr);
+    }
   }
   return map;
 }
 
-function computeComplexityDeltas(
-  beforeFns: Map<string, FunctionMetrics>,
-  afterFns: Map<string, FunctionMetrics>
-): { complexityDelta: number; cognitiveDelta: number } {
+function afterKeyDeltas(
+  bList: FunctionMetrics[],
+  aList: FunctionMetrics[]
+): { cc: number; cog: number } {
   let cc = 0;
   let cog = 0;
-  for (const [key, a] of afterFns) {
-    const b = beforeFns.get(key);
+  aList.forEach((a, i) => {
+    const b = bList[i];
     cc += b ? a.cyclomatic - b.cyclomatic : a.cyclomatic - 1;
     cog += b ? a.cognitive - b.cognitive : a.cognitive;
-  }
-  for (const [key, b] of beforeFns) {
-    if (!afterFns.has(key)) {
+  });
+  return { cc, cog };
+}
+
+function removedKeyDeltas(
+  bList: FunctionMetrics[],
+  aCount: number
+): { cc: number; cog: number } {
+  let cc = 0;
+  let cog = 0;
+  bList.forEach((b, i) => {
+    if (i >= aCount) {
       cc -= b.cyclomatic - 1;
       cog -= b.cognitive;
     }
+  });
+  return { cc, cog };
+}
+
+function computeComplexityDeltas(
+  beforeFns: Map<string, FunctionMetrics[]>,
+  afterFns: Map<string, FunctionMetrics[]>
+): { complexityDelta: number; cognitiveDelta: number } {
+  let cc = 0;
+  let cog = 0;
+  for (const [key, aList] of afterFns) {
+    const d = afterKeyDeltas(beforeFns.get(key) ?? [], aList);
+    cc += d.cc;
+    cog += d.cog;
+  }
+  for (const [key, bList] of beforeFns) {
+    const d = removedKeyDeltas(bList, afterFns.get(key)?.length ?? 0);
+    cc += d.cc;
+    cog += d.cog;
   }
   return { complexityDelta: cc, cognitiveDelta: cog };
 }
@@ -132,6 +165,7 @@ function deltaStr(n: number): string {
 interface GateEvalCtx {
   task: CompareTask;
   after: AnalysisResult;
+  afterMissingRequired: number;
   newSevereCount: number;
   complexityDelta: number;
   cognitiveDelta: number;
@@ -172,12 +206,23 @@ function evaluateAiReview(after: AnalysisResult, newSevereCount: number, fail: (
   if (newSevereCount > 0) fail(`${newSevereCount} new warning/fail-level finding(s)`);
 }
 
+// A missing required tool in the after snapshot is a fail state, not a
+// regression delta: it fails even when it was equally missing before.
+function failOnMissingRequired(ctx: GateEvalCtx, fail: (r: string) => void): void {
+  if (ctx.afterMissingRequired <= 0) return;
+  fail(
+    `${ctx.afterMissingRequired} required tool(s) not installed in the after snapshot ` +
+      `(missing_required_tool) — required-tool state fails the gate regardless of the diff`
+  );
+}
+
 function evaluateTaskGate(ctx: GateEvalCtx): GateResult {
   const reasons: string[] = [];
   let verdict: GateVerdict = "pass";
   const fail = (r: string) => { verdict = "fail"; reasons.push(r); };
   const warn = (r: string) => { if (verdict === "pass") verdict = "warning"; reasons.push(r); };
 
+  failOnMissingRequired(ctx, fail);
   if (ctx.task === "feature_addition") evalFeatureTask(ctx, fail, warn);
   else if (ctx.task === "refactor") evalRefactorTask(ctx, fail);
   else if (ctx.task === "bugfix" && ctx.newSevereCount > 0) {
@@ -213,7 +258,8 @@ function buildGateInput(ctx: {
     satd: after.summary.findings.satd - before.summary.findings.satd,
   };
   const gate = evaluateTaskGate({
-    task, after, newSevereCount: newSevere.length, ...deltas, completenessDelta, resolvedCount: resolvedFindings.length,
+    task, after, afterMissingRequired: after.summary.findings.missing_required_tool,
+    newSevereCount: newSevere.length, ...deltas, completenessDelta, resolvedCount: resolvedFindings.length,
   });
   return { newFindings, resolvedFindings, completenessDelta, gate };
 }

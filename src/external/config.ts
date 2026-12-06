@@ -104,6 +104,11 @@ export function resolveMode(
   return taskOver?.tools?.[id] ?? config.tools?.[id]?.mode ?? DEFAULT_MODES[name];
 }
 
+/** Whether project-local tool binaries (.venv, node_modules/.bin, vendor/bin) may be executed. Default false: PATH only — analyzing an unfamiliar tree must not run that tree's code. */
+export function localBinariesAllowed(config: CodeReadyConfig): boolean {
+  return config.allowLocalBinaries === true;
+}
+
 /** Per-tool subprocess timeout; falls back to DEFAULT_TOOL_TIMEOUT_MS. */
 export function toolTimeout(tool: ExternalToolId, config: CodeReadyConfig): number {
   const t = config.tools?.[tool]?.timeoutMs;

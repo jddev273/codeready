@@ -11,6 +11,20 @@ export interface DetectedTool {
   binary: string;
   version: string;
   configPresent: boolean;
+  /** Project-local binary that exists but was not executed (local binaries off). */
+  localSkipped?: string;
+}
+
+/** A project-local binary that exists but policy did not execute (no PATH fallback found). */
+export interface SkippedLocalBinary {
+  tool: ExternalToolId;
+  binary: string;
+}
+
+/** Detection outcome: runnable tools plus any policy-skipped local binaries. */
+export interface DetectionResult {
+  tools: DetectedTool[];
+  skippedLocal: SkippedLocalBinary[];
 }
 
 const BINS: Record<ExternalToolId, string> = {
@@ -113,15 +127,46 @@ function configPresentFor(tool: ExternalToolId, root: string): boolean {
   return section ? fileContains(path.join(root, "pyproject.toml"), section) : false;
 }
 
-/** Detect installed external tools for a repo root in deterministic order. */
-export function detectTools(root: string): DetectedTool[] {
-  const out: DetectedTool[] = [];
+interface DetectContext {
+  tool: ExternalToolId;
+  root: string;
+  allowLocalBinaries: boolean;
+  skippedLocal: SkippedLocalBinary[];
+}
+
+function detectedEntry(tool: ExternalToolId, binary: string, root: string): DetectedTool {
+  return { tool, binary, version: toolVersion(binary), configPresent: configPresentFor(tool, root) };
+}
+
+function detectOneTool(ctx: DetectContext): DetectedTool | undefined {
+  const local = findLocalBinary(BINS[ctx.tool], ctx.root);
+  if (ctx.allowLocalBinaries) {
+    const binary = local ?? which(BINS[ctx.tool]);
+    return binary ? detectedEntry(ctx.tool, binary, ctx.root) : undefined;
+  }
+  const pathBinary = which(BINS[ctx.tool]);
+  if (!pathBinary) {
+    if (local) ctx.skippedLocal.push({ tool: ctx.tool, binary: local });
+    return undefined;
+  }
+  const entry = detectedEntry(ctx.tool, pathBinary, ctx.root);
+  if (local && local !== pathBinary) entry.localSkipped = local;
+  return entry;
+}
+
+/**
+ * Detect installed external tools for a repo root in deterministic order.
+ * Resolution is PATH-only unless `allowLocalBinaries` is set: project-local
+ * binaries are never executed by default, only reported as skipped.
+ */
+export function detectTools(root: string, opts?: { allowLocalBinaries?: boolean }): DetectionResult {
+  const tools: DetectedTool[] = [];
+  const skippedLocal: SkippedLocalBinary[] = [];
   const ids: ExternalToolId[] = ["ruff", "eslint", "mypy", "tsc", "vulture", "phpstan", "phpcs"];
   for (const tool of ids) {
-    const bin = BINS[tool];
-    const binary = findLocalBinary(bin, root) ?? which(bin);
-    if (!binary) continue;
-    out.push({ tool, binary, version: toolVersion(binary), configPresent: configPresentFor(tool, root) });
+    const ctx = { tool, root, allowLocalBinaries: opts?.allowLocalBinaries ?? false, skippedLocal };
+    const detected = detectOneTool(ctx);
+    if (detected) tools.push(detected);
   }
-  return out;
+  return { tools, skippedLocal };
 }

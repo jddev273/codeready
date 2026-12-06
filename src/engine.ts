@@ -5,6 +5,7 @@ import * as crypto from "crypto";
 import {
   AnalysisResult,
   FileResult,
+  Finding,
   LanguageId,
   CodeReadyConfig,
   ExternalToolId,
@@ -21,12 +22,13 @@ import {
   applyCoveragePass,
   applyDuplicationPass,
   applyExternalPass,
+  sortFindings,
   summarizeRepo,
   tokensForTree,
 } from "./postPasses";
 import { Token } from "./metrics/duplication";
 
-export const VERSION = "0.2.2";
+export const VERSION = "0.2.3";
 
 const SKIP_DIRS = new Set([
   "node_modules", ".git", "dist", "dist-tests", "build",
@@ -75,6 +77,7 @@ export interface AnalyzeOptions {
   task?: string;
   withTools?: string[];
   withoutTools?: string[];
+  allowLocalTools?: boolean;
   skipExternal?: boolean;
   skipSecurity?: boolean;
   skipCoupling?: boolean;
@@ -129,6 +132,27 @@ interface ParsedBatch {
   totalLoc: number;
 }
 
+function treeHasError(tree: any): boolean {
+  const h = tree.rootNode.hasError;
+  return typeof h === "function" ? h.call(tree.rootNode) : !!h;
+}
+
+function parseErrorFinding(rel: string, tree: any): Finding {
+  const errors = tree.rootNode.descendantsOfType("ERROR") as any[];
+  const pos = errors.length ? errors[0].startPosition : { row: 0, column: 0 };
+  return {
+    kind: "parse_error",
+    file: rel,
+    line: pos.row + 1,
+    column: pos.column,
+    message:
+      "syntax error: file did not parse cleanly — metrics and findings for this file may be incomplete",
+    severity: "fail",
+    evidence: "strong",
+    source: "codeready",
+  };
+}
+
 async function analyzeBatchFile(params: {
   absPath: string;
   absRoot: string;
@@ -141,11 +165,50 @@ async function analyzeBatchFile(params: {
   params.hash.update(content);
   const source = content.toString("utf8");
   const language = languageForFile(params.absPath)!;
-  const tree = await parseSource(language, source);
+  const variant = params.absPath.toLowerCase().endsWith(".tsx") ? "tsx" : undefined;
+  const tree = await parseSource(language, source, variant);
   const { absPath, absRoot: root, securityMode } = params;
   const { result, adapter } = await analyzeFileTree({ absPath, root, source, tree, securityMode });
   applyClassPass({ language, tree, result });
+  attachParseError(result, params.rel, tree);
   return { result, source, language, tree, tokens: tokensForTree(adapter, tree) };
+}
+
+function attachParseError(result: FileResult, rel: string, tree: any): void {
+  if (!treeHasError(tree)) return;
+  result.findings.push(parseErrorFinding(rel, tree));
+  sortFindings(result.findings);
+}
+
+function noFilesFinding(): Finding {
+  return {
+    kind: "no_analyzable_files",
+    file: "(no analyzable files)",
+    line: 1,
+    column: 0,
+    message:
+      "no analyzable source files found — nothing was analyzed, so no pass is possible " +
+      "(supported: Python, TypeScript/JavaScript, Go, Rust, Java, PHP, C#; " +
+      "check the path and codeready.json \"ignore\" rules)",
+    severity: "fail",
+    evidence: "strong",
+    source: "codeready",
+  };
+}
+
+/** Synthetic result for a tree with nothing to analyze: a pass must never be vacuous. */
+function noAnalyzableFilesResult(): FileResult {
+  return {
+    file: "(no analyzable files)",
+    language: "typescript",
+    loc: 0,
+    functions: [],
+    classes: [],
+    findings: [noFilesFinding()],
+    readiness: 0,
+    satdCount: 0,
+    stubCount: 0,
+  };
 }
 
 function collectSortedFiles(absRoot: string, ignore?: string[]): string[] {
@@ -218,9 +281,13 @@ async function runPostPasses(params: {
 /** Run the full CodeReady analysis pipeline over a file or directory root. */
 export async function analyzeRoot(root: string, opts: AnalyzeOptions = {}): Promise<AnalysisResult> {
   const absRoot = path.resolve(root);
-  const config = applyToolOverrides(loadConfig(absRoot), opts);
+  let config = applyToolOverrides(loadConfig(absRoot), opts);
+  if (opts.allowLocalTools !== undefined) {
+    config = { ...config, allowLocalBinaries: opts.allowLocalTools };
+  }
   const securityMode = opts.skipSecurity ? "off" : resolveMode("security", opts.task, config);
   const batch = await parseAndAnalyzeBatch(absRoot, config, securityMode);
+  if (batch.results.length === 0) batch.results.push(noAnalyzableFilesResult());
   const byFile = new Map(batch.results.map((r) => [r.file, r]));
   const dup = applyDuplicationPass({ streams: batch.tokenStreams, totalLoc: batch.totalLoc, byFile });
   const externalTools = await runPostPasses({ absRoot, batch, byFile, opts, config });

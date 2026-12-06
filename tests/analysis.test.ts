@@ -1,7 +1,17 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import { analyzeRoot } from "../src/engine";
+import { gateForRepo } from "../src/output";
 import { FIXTURES_DIR as FIX, fileResult, kindsMap as kinds } from "./helpers";
+
+function tmpDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+const NO_PASSES = { skipExternal: true, skipChurn: true, skipCoverage: true } as const;
 
 describe("completeness", () => {
   it("python: stubs, satd, empty catch", async () => {
@@ -61,6 +71,53 @@ describe("exemptions", () => {
     assert.equal((k.get("satd") ?? []).length, 1);
     // explained empty catch: exempt
     assert.equal((k.get("empty_catch") ?? []).length, 0);
+  });
+});
+
+describe("no vacuous passes", () => {
+  it("a file with syntax errors yields a parse_error finding and fails the gate", async () => {
+    const dir = tmpDir("cr-parse-");
+    fs.writeFileSync(path.join(dir, "broken.ts"), "export function f( { return 1;\nconst x = ;\n");
+    fs.writeFileSync(path.join(dir, "good.ts"), "export function g(x: number): number {\n  return x + 1;\n}\n");
+    const r = await analyzeRoot(dir, NO_PASSES);
+    const broken = fileResult(r, "broken.ts");
+    const errs = (kinds(broken).get("parse_error") ?? []) as any[];
+    assert.equal(errs.length, 1);
+    assert.equal(errs[0].severity, "fail");
+    assert.equal((kinds(fileResult(r, "good.ts")).get("parse_error") ?? []).length, 0);
+    assert.equal(gateForRepo(r), "fail");
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it("an empty directory cannot pass: no_analyzable_files, readiness 0, gate fail", async () => {
+    const dir = tmpDir("cr-empty-");
+    const r = await analyzeRoot(dir, NO_PASSES);
+    assert.equal(r.summary.findings.no_analyzable_files, 1);
+    assert.equal(r.summary.readiness, 0);
+    assert.equal(gateForRepo(r), "fail");
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it("a directory with only non-source files cannot pass either", async () => {
+    const dir = tmpDir("cr-readme-");
+    fs.writeFileSync(path.join(dir, "README.md"), "# nothing to analyze\n");
+    const r = await analyzeRoot(dir, NO_PASSES);
+    assert.equal(r.summary.findings.no_analyzable_files, 1);
+    assert.equal(gateForRepo(r), "fail");
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it("tsx files parse with the TSX grammar: JSX is not a parse error", async () => {
+    const dir = tmpDir("cr-tsx-");
+    fs.writeFileSync(
+      path.join(dir, "widget.tsx"),
+      "export function Widget(props: { label: string }) {\n  return <div className=\"w\">{props.label}</div>;\n}\n"
+    );
+    const r = await analyzeRoot(dir, NO_PASSES);
+    const fr = fileResult(r, "widget.tsx");
+    assert.equal((kinds(fr).get("parse_error") ?? []).length, 0);
+    assert.ok(fr.functions.some((f: any) => f.name === "Widget"));
+    fs.rmSync(dir, { recursive: true });
   });
 });
 

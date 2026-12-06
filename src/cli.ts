@@ -5,7 +5,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { analyzeRoot, VERSION, AnalyzeOptions } from "./engine";
-import { formatAnalyze, formatAudit, formatHotspots, formatCompare, gateForRepo } from "./output";
+import { formatAnalyze, formatAudit, formatHotspots, formatCompare, gateForRepo, toJsonResult } from "./output";
 import { compareAnalyses, CompareTask } from "./compare";
 import { toSarif } from "./sarif";
 import { recordTrend, readTrends } from "./trend";
@@ -21,7 +21,7 @@ function usage(): string {
     "",
     "usage:",
     "  codeready analyze <path> [--json] [--sarif] [--top N] [--task T]",
-    "           [--with ruff,mypy] [--without eslint] [--no-external]",
+    "           [--with ruff,mypy] [--without eslint] [--no-external] [--allow-local-tools]",
     "  codeready audit <path> [--json]",
     "  codeready hotspots <path> [--top N] [--json]",
     `  codeready compare <before> <after> --task <${TASKS.join("|")}> [--json]`,
@@ -73,6 +73,8 @@ function parseFlags(args: string[]): CliFlags {
       withTools: csvFlag(args, "--with"),
       withoutTools: csvFlag(args, "--without"),
       skipExternal: args.includes("--no-external"),
+      // Absent flag stays undefined so codeready.json's allowLocalBinaries governs.
+      allowLocalTools: args.includes("--allow-local-tools") ? true : undefined,
     },
   };
 }
@@ -122,11 +124,17 @@ function renderAnalyzeOutput(ctx: {
   cfg: CodeReadyConfig;
 }): void {
   if (ctx.flags.sarif) console.log(JSON.stringify(toSarif(ctx.result), null, 2));
-  else if (ctx.flags.json) console.log(JSON.stringify(ctx.result, null, 2));
+  else if (ctx.flags.json) console.log(JSON.stringify(toJsonResult(ctx.result), null, 2));
   else if (ctx.cmd === "analyze") {
     console.log(formatAnalyze(ctx.result, ctx.flags.top, { task: ctx.flags.task, config: ctx.cfg }));
   } else if (ctx.cmd === "audit") console.log(formatAudit(ctx.result));
   else console.log(formatHotspots(ctx.result, ctx.flags.top));
+}
+
+function auditGateVerdict(result: AnalysisResult): GateVerdict {
+  const fc = result.summary.findings;
+  if (fc.stub > 0 || fc.parse_error > 0 || fc.no_analyzable_files > 0) return "fail";
+  return result.summary.readiness < 90 ? "warning" : "pass";
 }
 
 async function runAnalyzeLikeCmd(
@@ -143,9 +151,7 @@ async function runAnalyzeLikeCmd(
   renderAnalyzeOutput({ cmd, result, flags, cfg });
   if (flags.sarif || cmd === "analyze") return exitFor(gateForRepo(result, flags.task, cfg));
   if (cmd !== "audit") return 0;
-  const v: GateVerdict =
-    result.summary.findings.stub > 0 ? "fail" : result.summary.readiness < 90 ? "warning" : "pass";
-  return exitFor(v);
+  return exitFor(auditGateVerdict(result));
 }
 
 interface ResolvedTarget {

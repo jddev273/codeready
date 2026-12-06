@@ -40,8 +40,15 @@ const EXT_TO_LANG: Record<string, LanguageId> = {
 };
 
 let inited = false;
-const parsers = new Map<LanguageId, TSParser>();
-const languages = new Map<LanguageId, TSLanguage>();
+const parsers = new Map<string, TSParser>();
+const languages = new Map<string, TSLanguage>();
+
+/** Grammar variants that share a LanguageId but load a different wasm. */
+export type GrammarVariant = "tsx";
+
+const VARIANT_WASM: Record<GrammarVariant, string> = {
+  tsx: "tree-sitter-tsx.wasm",
+};
 
 /** Map a file path's extension to its supported LanguageId, or null. */
 export function languageForFile(filePath: string): LanguageId | null {
@@ -58,18 +65,20 @@ async function ensureInit(): Promise<void> {
 /** Parse source text; returns the tree-sitter Tree (caller disposes via tree.delete()). */
 export async function parseSource(
   language: LanguageId,
-  source: string
+  source: string,
+  variant?: GrammarVariant
 ): Promise<any> {
   await ensureInit();
-  let parser = parsers.get(language);
+  const key = variant ? `${language}:${variant}` : language;
+  let parser = parsers.get(key);
   if (!parser) {
     const lang = await Parser.Language.load(
-      path.join(WASM_DIR, WASM_FILES[language])
+      path.join(WASM_DIR, variant ? VARIANT_WASM[variant] : WASM_FILES[language])
     );
-    languages.set(language, lang);
+    languages.set(key, lang);
     parser = new Parser();
     parser.setLanguage(lang);
-    parsers.set(language, parser);
+    parsers.set(key, parser);
   }
   return parser.parse(source);
 }

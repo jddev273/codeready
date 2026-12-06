@@ -65,6 +65,8 @@ export type FindingKind =
   | "duplication"
   | "external"
   | "missing_required_tool"
+  | "parse_error"
+  | "no_analyzable_files"
   | "hardcoded_secret"
   | "dangerous_call"
   | "sql_injection"
@@ -208,6 +210,7 @@ export interface TaskToolOverrides {
 export interface CodeReadyConfig {
   version?: number;
   ignore?: string[];
+  allowLocalBinaries?: boolean;
   tools?: Partial<Record<ExternalToolId | "coverage", ToolConfig>>;
   tasks?: Record<string, TaskToolOverrides>;
   security?: { mode?: ToolMode };
@@ -224,6 +227,7 @@ export interface ExternalToolRun {
   durationMs: number;
   mode: ToolMode;
   error?: string;
+  note?: string;
 }
 
 /** Default per-tool subprocess timeout in milliseconds (120s). */
