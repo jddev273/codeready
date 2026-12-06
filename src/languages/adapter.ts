@@ -1,5 +1,6 @@
 // Language adapter: everything language-specific lives here so the metric
 // walkers in ../metrics, ../completeness and ../smells stay generic.
+import Parser = require("web-tree-sitter");
 import { Finding, FindingKind, LanguageId, Severity } from "../model";
 
 /** Parameters for building a normalized Finding at an AST node. */
@@ -28,7 +29,20 @@ export function makeNodeFinding(input: NodeFindingInput): Finding {
 }
 
 /** AST node handle from web-tree-sitter. */
-export type SyntaxNode = any;
+export type SyntaxNode = Parser.SyntaxNode;
+
+/** A parsed tree-sitter tree, as returned by the parser. */
+export type SyntaxTree = Parser.Tree;
+
+/**
+ * Stable numeric identity of a node. web-tree-sitter 0.21's bundled typings
+ * omit `SyntaxNode.id`, but the runtime node carries it. Node identity must
+ * always be compared by id, never by wrapper object reference: wrappers are
+ * not guaranteed to be the same object across accesses.
+ */
+export function nodeId(node: SyntaxNode): number {
+  return (node as SyntaxNode & { id: number }).id;
+}
 
 /** Discovered function, method, arrow, or lambda AST entry. */
 export interface RawFunction {
@@ -71,14 +85,14 @@ export interface LangAdapter {
   /** Node types that start a new function boundary. */
   functionKinds: string[];
   /** All top-level function-ish nodes, including class methods. */
-  discover(tree: any): RawFunction[];
+  discover(tree: SyntaxTree): RawFunction[];
   paramsOf(fn: RawFunction): number;
   /** Per-parameter detail for many-params / flag-argument checks. */
   paramInfo(fn: RawFunction): ParamInfo[];
   /** Locally declared variable names: direct declarators only, never nested functions. */
   localNames(fn: RawFunction): DeclaredName[];
   /** Exported/public type declarations: classes, interfaces, structs, enums. */
-  exportedTypes(tree: any): ExportedType[];
+  exportedTypes(tree: SyntaxTree): ExportedType[];
   /** Leading doc comment (JSDoc, docstring, ///, # ...) on a declaration. */
   hasDocComment(node: SyntaxNode): boolean;
   /** The block/statement_block body node, or null. */
@@ -245,7 +259,7 @@ export function prevSiblingIsComment(node: SyntaxNode): boolean {
   const parent = node.parent as SyntaxNode | null;
   if (!parent) return false;
   const sibs = parent.namedChildren as SyntaxNode[];
-  const idx = sibs.findIndex((s) => (s as SyntaxNode).id === (node as SyntaxNode).id);
+  const idx = sibs.findIndex((s) => nodeId(s) === nodeId(node));
   const prev = sibs[idx - 1] as SyntaxNode | undefined;
   if (!prev) return false;
   const t = prev.type as string;
@@ -277,9 +291,9 @@ export function insideNestedFunction(
   root: SyntaxNode,
   functionKinds: string[]
 ): boolean {
-  const rootId = (root as SyntaxNode).id;
+  const rootId = nodeId(root);
   let cur = node.parent;
-  while (cur && (cur as SyntaxNode).id !== rootId) {
+  while (cur && nodeId(cur) !== rootId) {
     if (functionKinds.includes(cur.type)) return true;
     cur = cur.parent;
   }

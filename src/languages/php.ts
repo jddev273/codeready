@@ -23,7 +23,7 @@
 //   like in every other adapter.
 // - `__construct` with an empty body is idiomatic (property promotion does
 //   the work), never a stub — mirrors the TS constructor exemption.
-import { LangAdapter, RawFunction, SyntaxNode, nodeText, ancestor, hasChildMatching, hasIntentComment, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment } from "./adapter";
+import { LangAdapter, RawFunction, SyntaxNode, SyntaxTree, nodeText, ancestor, hasChildMatching, hasIntentComment, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment } from "./adapter";
 
 /** True when a PHP parameter carries a bool type hint or boolean default. */
 function isPhpBoolParam(param: SyntaxNode, varName: SyntaxNode): boolean {
@@ -166,7 +166,7 @@ export const phpAdapter: LangAdapter = {
   id: "php",
   functionKinds: FUNCTION_KINDS,
 
-  discover(tree: any): RawFunction[] {
+  discover(tree: SyntaxTree): RawFunction[] {
     const out: RawFunction[] = [];
     const visit = (node: SyntaxNode) => {
       for (const child of node.namedChildren as SyntaxNode[]) {
@@ -239,7 +239,7 @@ export const phpAdapter: LangAdapter = {
   },
 
   /** Named classes, interfaces, traits and enums (anonymous skipped). */
-  exportedTypes(tree: any): ExportedType[] {
+  exportedTypes(tree: SyntaxTree): ExportedType[] {
     const out: ExportedType[] = [];
     const rec = (node: SyntaxNode): void => {
       for (const c of node.namedChildren as SyntaxNode[]) {

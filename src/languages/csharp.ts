@@ -27,7 +27,7 @@
 //   literals ("""). SQL in raw strings is misparsed as C# statements, producing
 //   phantom local functions. discover() skips local_function_statement nodes
 //   in files containing """ (see NOTES.md).
-import { LangAdapter, RawFunction, SyntaxNode, nodeText, ancestor, hasChildMatching, hasIntentComment, isInterfaceOwned, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment } from "./adapter";
+import { LangAdapter, RawFunction, SyntaxNode, SyntaxTree, nodeText, ancestor, hasChildMatching, hasIntentComment, isInterfaceOwned, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment } from "./adapter";
 
 export const CSHARP_WASM = "tree-sitter-c_sharp.wasm";
 export const CSHARP_EXTENSIONS = [".cs"];
@@ -176,7 +176,7 @@ function lambdaParams(fn: RawFunction): ParamInfo[] {
 const CS_ALL_FN = new Set(["method_declaration", "constructor_declaration", "local_function_statement"]);
 const CS_NO_LOCAL_FN = new Set(["method_declaration", "constructor_declaration"]);
 
-function usesRawStringLiteral(tree: any): boolean {
+function usesRawStringLiteral(tree: SyntaxTree): boolean {
   try {
     return (tree.rootNode.text as string).includes('"""');
   } catch {
@@ -261,7 +261,7 @@ export const csharpAdapter: LangAdapter = {
     return (fn.decorators ?? []).includes("DllImport");
   },
 
-  discover(tree: any): RawFunction[] {
+  discover(tree: SyntaxTree): RawFunction[] {
     const out: RawFunction[] = [];
     // Grammar gap: skip local_function_statement when raw strings (""") misparse SQL as phantom fns.
     const allowed = usesRawStringLiteral(tree) ? CS_NO_LOCAL_FN : CS_ALL_FN;
@@ -309,7 +309,7 @@ export const csharpAdapter: LangAdapter = {
   },
 
   /** Public classes, interfaces, enums, structs and records. */
-  exportedTypes(tree: any): ExportedType[] {
+  exportedTypes(tree: SyntaxTree): ExportedType[] {
     const out: ExportedType[] = [];
     const rec = (node: SyntaxNode): void => {
       for (const c of node.namedChildren as SyntaxNode[]) {

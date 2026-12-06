@@ -15,7 +15,7 @@
 //   raise NotImplementedError).
 // - Placeholder returns: empty slice/map composites (`[]T{}`, `map[K]V{}`).
 //   `return nil` is an idiomatic nullable contract, not a placeholder.
-import { LangAdapter, RawFunction, SyntaxNode, nodeText, ancestor, hasIntentComment, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment } from "./adapter";
+import { LangAdapter, RawFunction, SyntaxNode, SyntaxTree, nodeText, ancestor, hasIntentComment, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment } from "./adapter";
 
 export const GO_WASM = "tree-sitter-go.wasm";
 export const GO_EXTENSIONS = [".go"];
@@ -114,7 +114,7 @@ export const goAdapter: LangAdapter = {
   id: "go",
   functionKinds: FUNCTION_KINDS,
 
-  discover(tree: any): RawFunction[] {
+  discover(tree: SyntaxTree): RawFunction[] {
     const out: RawFunction[] = [];
     const visit = (node: SyntaxNode) => {
       for (const child of node.namedChildren as SyntaxNode[]) {
@@ -187,7 +187,7 @@ export const goAdapter: LangAdapter = {
   },
 
   /** Exported (Uppercase) type declarations. */
-  exportedTypes(tree: any): ExportedType[] {
+  exportedTypes(tree: SyntaxTree): ExportedType[] {
     const out: ExportedType[] = [];
     goExportedTypes(tree.rootNode as SyntaxNode, out);
     return out;

@@ -5,6 +5,7 @@ import {
   RawFunction,
   SyntaxNode,
   insideNestedFunction,
+  nodeId,
   startLine,
   endLine,
 } from "../languages/adapter";
@@ -25,11 +26,11 @@ function countAlternations(ops: string[]): number {
   return alt;
 }
 
-function boolSpine(adapter: LangAdapter, root: SyntaxNode): Set<SyntaxNode> {
-  const spine = new Set<SyntaxNode>();
+function boolSpine(adapter: LangAdapter, root: SyntaxNode): Set<number> {
+  const spine = new Set<number>();
   let cur: SyntaxNode | null = root;
   while (cur && adapter.isBoolChain(cur)) {
-    spine.add(cur);
+    spine.add(nodeId(cur));
     const named = cur.namedChildren as SyntaxNode[];
     cur = named[0] && adapter.isBoolChain(named[0]) ? (named[0] as SyntaxNode) : null;
   }
@@ -65,7 +66,7 @@ function scoreBoolChain(ctx: ScoreCtx): boolean {
   ctx.state.cyclomatic += ops.length;
   const spine = boolSpine(ctx.adapter, ctx.node);
   for (const c of ctx.node.namedChildren as SyntaxNode[]) {
-    if (!spine.has(c)) ctx.visit(c, ctx.nesting);
+    if (!spine.has(nodeId(c))) ctx.visit(c, ctx.nesting);
   }
   return true;
 }
@@ -103,9 +104,9 @@ function scoreFlowBreak(ctx: ScoreCtx): void {
   ctx.state.cyclomatic += 1;
   ctx.state.maxNesting = Math.max(ctx.state.maxNesting, ctx.nesting + 1);
   const cond = ctx.node.childForFieldName("condition") as SyntaxNode | null;
-  const condId = cond ? cond.id : -1;
+  const condId = cond ? nodeId(cond) : -1;
   for (const c of ctx.node.namedChildren as SyntaxNode[]) {
-    ctx.visit(c, c.id === condId ? ctx.nesting : ctx.nesting + 1);
+    ctx.visit(c, nodeId(c) === condId ? ctx.nesting : ctx.nesting + 1);
   }
 }
 

@@ -23,7 +23,7 @@
 //   is the Java stub idiom (mirrors TS throws-not-implemented).
 // - No placeholder-return idiom: Java has no empty-collection literal and
 //   `return null` is a legitimate contract.
-import { LangAdapter, RawFunction, SyntaxNode, nodeText, ancestor, hasIntentComment, isInterfaceOwned, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment } from "./adapter";
+import { LangAdapter, RawFunction, SyntaxNode, SyntaxTree, nodeText, ancestor, hasIntentComment, isInterfaceOwned, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment } from "./adapter";
 
 export const JAVA_WASM = "tree-sitter-java.wasm";
 export const JAVA_EXTENSIONS = [".java"];
@@ -129,7 +129,7 @@ export const javaAdapter: LangAdapter = {
   id: "java",
   functionKinds: FUNCTION_KINDS,
 
-  discover(tree: any): RawFunction[] {
+  discover(tree: SyntaxTree): RawFunction[] {
     const out: RawFunction[] = [];
     const visit = (node: SyntaxNode) => {
       for (const child of node.namedChildren as SyntaxNode[]) {
@@ -189,7 +189,7 @@ export const javaAdapter: LangAdapter = {
   },
 
   /** Public classes, interfaces, enums, annotations and records. */
-  exportedTypes(tree: any): ExportedType[] {
+  exportedTypes(tree: SyntaxTree): ExportedType[] {
     const out: ExportedType[] = [];
     const rec = (node: SyntaxNode): void => {
       for (const c of node.namedChildren as SyntaxNode[]) {

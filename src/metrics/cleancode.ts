@@ -14,6 +14,8 @@ import {
   LangAdapter,
   RawFunction,
   SyntaxNode,
+  SyntaxTree,
+  nodeId,
   nodeText,
   startLine,
   endLine,
@@ -67,7 +69,7 @@ interface PushInput {
 
 interface CheckCtx {
   adapter: LangAdapter;
-  tree: any;
+  tree: SyntaxTree;
   file: string;
   functions: FnCtx[];
   push(input: PushInput): void;
@@ -81,7 +83,7 @@ interface CheckCtx {
  */
 export async function analyzeCleanCode(args: {
   adapter: LangAdapter;
-  tree: any;
+  tree: SyntaxTree;
   file: string;
   functions: FnCtx[];
 }): Promise<Finding[]> {
@@ -111,7 +113,7 @@ function toFinding(file: string, input: PushInput): Finding {
 }
 
 function makeCtx(
-  args: { adapter: LangAdapter; tree: any; file: string; functions: FnCtx[] },
+  args: { adapter: LangAdapter; tree: SyntaxTree; file: string; functions: FnCtx[] },
   findings: Finding[]
 ): CheckCtx {
   return {
@@ -237,7 +239,7 @@ async function parsesAsCode(
   const text = stripped.trim();
   if (text.length < 4 || text.length > 2000 || text.startsWith("@")) return false;
   if (/https?:\/\//.test(text) || !CODE_SIG_RE.test(text)) return false;
-  let parsed: any;
+  let parsed: SyntaxTree;
   try {
     parsed = await parseSource(adapter.id, text);
   } catch {
@@ -275,7 +277,7 @@ function describedCode(comment: SyntaxNode): string | null {
   const parent = comment.parent as SyntaxNode | null;
   if (!parent) return null;
   const sibs = parent.namedChildren as SyntaxNode[];
-  const idx = sibs.findIndex((s) => (s as SyntaxNode).id === (comment as SyntaxNode).id);
+  const idx = sibs.findIndex((s) => nodeId(s) === nodeId(comment));
   if (idx < 0) return null;
   const prev = sibs[idx - 1] as SyntaxNode | undefined;
   if (prev && endLine(prev) === startLine(comment))
@@ -292,7 +294,7 @@ function isDocPosition(comment: SyntaxNode): boolean {
   const parent = comment.parent as SyntaxNode | null;
   if (!parent) return false;
   const sibs = parent.namedChildren as SyntaxNode[];
-  const idx = sibs.findIndex((s) => (s as SyntaxNode).id === (comment as SyntaxNode).id);
+  const idx = sibs.findIndex((s) => nodeId(s) === nodeId(comment));
   const next = sibs[idx + 1] as SyntaxNode | undefined;
   if (!next) return false;
   const type = next.type as string;
@@ -374,7 +376,7 @@ function checkNames(ctx: CheckCtx): void {
   if (ctx.adapter.skipPoorName) return;
   const seen = new Set<string>();
   const check = (name: string, node: SyntaxNode, functionId?: string): void => {
-    const key = `${(node as SyntaxNode).id}:${name}`;
+    const key = `${nodeId(node)}:${name}`;
     if (seen.has(key) || name === "<anonymous>") return;
     seen.add(key);
     const issue = nameIssue(name, node);

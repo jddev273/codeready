@@ -1,13 +1,13 @@
 // Module coupling: import graph between analyzed local files.
 import { LanguageId } from "./model";
-import { SyntaxNode, nodeText, unquoteLiteral } from "./languages/adapter";
+import { SyntaxNode, SyntaxTree, nodeText, unquoteLiteral } from "./languages/adapter";
 
 /** File entry supplied to coupling analysis. */
 export interface CouplingInput {
   rel: string;
   language: LanguageId;
   source: string;
-  tree: any;
+  tree: SyntaxTree;
 }
 
 /** Module-level afferent/efferent coupling counts and sorted local edges. */

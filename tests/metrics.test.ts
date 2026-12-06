@@ -1,5 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import { analyzeRoot } from "../src/engine";
 import { FIXTURES_DIR as FIX, fnsFor } from "./helpers";
 
@@ -51,5 +54,49 @@ describe("typescript complexity metrics", () => {
     // switch: +1 switch, +1 per case, no compounding; CC = 1 + 1 + 2
     assert.equal(m.get("withSwitch").cyclomatic, 4);
     assert.equal(m.get("withSwitch").cognitive, 3);
+  });
+});
+
+describe("boolean chain spine identity (regression)", () => {
+  it("bare return-expression chains score by operator count and alternations", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cr-boolchain-"));
+    fs.writeFileSync(
+      path.join(dir, "chains.ts"),
+      [
+        "export function chainAnd3(a: boolean, b: boolean, c: boolean): boolean {",
+        "  return a && b && c;",
+        "}",
+        "export function chainOr4(a: boolean, b: boolean, c: boolean, d: boolean): boolean {",
+        "  return a || b || c || d;",
+        "}",
+        "export function chainAnd4(a: boolean, b: boolean, c: boolean, d: boolean): boolean {",
+        "  return a && b && c && d;",
+        "}",
+        "export function mixAlt(a: boolean, b: boolean, c: boolean): boolean {",
+        "  return a && b || c;",
+        "}",
+        "export function parenMix(a: boolean, b: boolean, c: boolean): boolean {",
+        "  return a && (b || c);",
+        "}",
+        "",
+      ].join("\n")
+    );
+    const r = await analyzeRoot(dir, { skipExternal: true, skipChurn: true, skipCoverage: true });
+    const m = fnsFor(r, "chains.ts");
+    // a && b && c: 2 operators, no alternation
+    assert.equal(m.get("chainAnd3").cyclomatic, 3);
+    assert.equal(m.get("chainAnd3").cognitive, 1);
+    // a || b || c || d: 3 operators, no alternation
+    assert.equal(m.get("chainOr4").cyclomatic, 4);
+    assert.equal(m.get("chainOr4").cognitive, 1);
+    // a && b && c && d: 3 operators, no alternation
+    assert.equal(m.get("chainAnd4").cyclomatic, 4);
+    assert.equal(m.get("chainAnd4").cognitive, 1);
+    // a && b || c: 2 operators, 1 alternation
+    assert.equal(m.get("mixAlt").cyclomatic, 3);
+    assert.equal(m.get("mixAlt").cognitive, 2);
+    // a && (b || c): outer chain + nested chain, scored separately
+    assert.equal(m.get("parenMix").cyclomatic, 3);
+    assert.equal(m.get("parenMix").cognitive, 2);
   });
 });

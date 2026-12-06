@@ -30,7 +30,7 @@
     "prepublishOnly": "npm run build",
     "test": "npm run build-tests && node --test dist-tests/tests/metrics.test.js dist-tests/tests/cleancode.test.js dist-tests/tests/analysis.test.js dist-tests/tests/compare.test.js dist-tests/tests/duplication.test.js dist-tests/tests/git.test.js dist-tests/tests/external.test.js dist-tests/tests/security.test.js dist-tests/tests/coupling.test.js dist-tests/tests/go.test.js dist-tests/tests/rust.test.js dist-tests/tests/java.test.js dist-tests/tests/php.test.js dist-tests/tests/csharp.test.js dist-tests/tests/typescript.test.js dist-tests/tests/python.test.js dist-tests/tests/classes.test.js dist-tests/tests/cli_mcp.test.js"
   },
-  "version": "0.2.3",
+  "version": "0.2.4",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/jddev273/codeready.git"

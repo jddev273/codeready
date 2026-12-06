@@ -5,6 +5,7 @@ import {
   LangAdapter,
   RawFunction,
   SyntaxNode,
+  SyntaxTree,
   insideNestedFunction,
   makeNodeFinding,
   nodeText,
@@ -81,7 +82,7 @@ function collectPlaceholderReturns(adapter: LangAdapter, functions: FnInfo[], em
 /** Inputs for completeness analysis on one parsed file. */
 export interface CompletenessInput {
   adapter: LangAdapter;
-  tree: any;
+  tree: SyntaxTree;
   file: string;
   functions: FnInfo[];
 }

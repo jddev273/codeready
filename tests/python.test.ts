@@ -381,7 +381,7 @@ class Bare:
     const tree = trees[trees.length - 1];
     const classNode = (name: string): SyntaxNode => {
       const hit = (tree.rootNode.descendantsOfType("class_definition") as SyntaxNode[]).find(
-        (c) => nodeText(c.childForFieldName("name")) === name
+        (c) => nodeText(c.childForFieldName("name")!) === name
       );
       assert.ok(hit, `class ${name} found`);
       return hit!;

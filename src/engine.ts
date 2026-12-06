@@ -27,8 +27,9 @@ import {
   tokensForTree,
 } from "./postPasses";
 import { Token } from "./metrics/duplication";
+import { SyntaxTree } from "./languages/adapter";
 
-export const VERSION = "0.2.3";
+export const VERSION = "0.2.4";
 
 const SKIP_DIRS = new Set([
   "node_modules", ".git", "dist", "dist-tests", "build",
@@ -127,18 +128,18 @@ function matchesAnyRegex(rel: string, patterns?: string[]): boolean {
 interface ParsedBatch {
   results: FileResult[];
   tokenStreams: { file: string; tokens: Token[] }[];
-  kept: { rel: string; language: LanguageId; source: string; tree: any }[];
+  kept: { rel: string; language: LanguageId; source: string; tree: SyntaxTree }[];
   inputHash: string;
   totalLoc: number;
 }
 
-function treeHasError(tree: any): boolean {
+function treeHasError(tree: SyntaxTree): boolean {
   const h = tree.rootNode.hasError;
   return typeof h === "function" ? h.call(tree.rootNode) : !!h;
 }
 
-function parseErrorFinding(rel: string, tree: any): Finding {
-  const errors = tree.rootNode.descendantsOfType("ERROR") as any[];
+function parseErrorFinding(rel: string, tree: SyntaxTree): Finding {
+  const errors = tree.rootNode.descendantsOfType("ERROR");
   const pos = errors.length ? errors[0].startPosition : { row: 0, column: 0 };
   return {
     kind: "parse_error",
@@ -174,7 +175,7 @@ async function analyzeBatchFile(params: {
   return { result, source, language, tree, tokens: tokensForTree(adapter, tree) };
 }
 
-function attachParseError(result: FileResult, rel: string, tree: any): void {
+function attachParseError(result: FileResult, rel: string, tree: SyntaxTree): void {
   if (!treeHasError(tree)) return;
   result.findings.push(parseErrorFinding(rel, tree));
   sortFindings(result.findings);
@@ -221,7 +222,7 @@ function pushBatchItem(ctx: {
   state: {
     results: FileResult[];
     tokenStreams: { file: string; tokens: Token[] }[];
-    kept: { rel: string; language: LanguageId; source: string; tree: any }[];
+    kept: { rel: string; language: LanguageId; source: string; tree: SyntaxTree }[];
   };
   rel: string;
   item: Awaited<ReturnType<typeof analyzeBatchFile>>;
@@ -245,7 +246,7 @@ async function parseAndAnalyzeBatch(
   const state = {
     results: [] as FileResult[],
     tokenStreams: [] as { file: string; tokens: Token[] }[],
-    kept: [] as { rel: string; language: LanguageId; source: string; tree: any }[],
+    kept: [] as { rel: string; language: LanguageId; source: string; tree: SyntaxTree }[],
   };
   let totalLoc = 0;
   for (const absPath of collectSortedFiles(absRoot, config.ignore)) {

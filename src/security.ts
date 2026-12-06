@@ -1,7 +1,7 @@
 // Security checks: hardcoded secrets, dangerous calls, SQL injection,
 // bare excepts (Python and TypeScript/JavaScript). Precision over recall.
 import { Finding, FindingKind, LanguageId } from "./model";
-import { SyntaxNode, makeNodeFinding, nodeText, unquoteLiteral } from "./languages/adapter";
+import { SyntaxNode, SyntaxTree, makeNodeFinding, nodeText, unquoteLiteral } from "./languages/adapter";
 import { isTestFile } from "./smells";
 
 /** Supported security finding kinds emitted by CodeReady's syntactic pass. */
@@ -89,7 +89,7 @@ function attrChainName(fn: SyntaxNode): string | null {
     const prop = cur.childForFieldName("attribute") as SyntaxNode | null;
     if (!prop) return null;
     parts.unshift(nodeText(prop));
-    const kids = (cur.namedChildren as SyntaxNode[]) ?? [];
+    const kids: SyntaxNode[] = (cur.namedChildren as SyntaxNode[]) ?? [];
     cur = (cur.childForFieldName("object") as SyntaxNode | null) ?? kids[0] ?? null;
   }
   return cur?.type === "identifier" ? [nodeText(cur), ...parts].join(".") : null;
@@ -413,7 +413,7 @@ function analyzeTypeScript(root: SyntaxNode, push: Push): void {
 /** Inputs for syntactic security analysis of one parsed file. */
 export interface SecurityInput {
   language: LanguageId;
-  tree: any;
+  tree: SyntaxTree;
   rel: string;
 }
 

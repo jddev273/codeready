@@ -3,9 +3,6 @@ import Parser = require("web-tree-sitter");
 import * as path from "path";
 import { LanguageId } from "./model";
 
-type TSParser = any;
-type TSLanguage = any;
-
 const WASM_DIR = path.join(
   path.dirname(require.resolve("tree-sitter-wasms/package.json")),
   "out"
@@ -40,8 +37,8 @@ const EXT_TO_LANG: Record<string, LanguageId> = {
 };
 
 let inited = false;
-const parsers = new Map<string, TSParser>();
-const languages = new Map<string, TSLanguage>();
+const parsers = new Map<string, Parser>();
+const languages = new Map<string, Parser.Language>();
 
 /** Grammar variants that share a LanguageId but load a different wasm. */
 export type GrammarVariant = "tsx";
@@ -67,7 +64,7 @@ export async function parseSource(
   language: LanguageId,
   source: string,
   variant?: GrammarVariant
-): Promise<any> {
+): Promise<Parser.Tree> {
   await ensureInit();
   const key = variant ? `${language}:${variant}` : language;
   let parser = parsers.get(key);
@@ -84,7 +81,7 @@ export async function parseSource(
 }
 
 /** Return a previously loaded tree-sitter language instance. */
-export function getLanguage(language: LanguageId): TSLanguage {
+export function getLanguage(language: LanguageId): Parser.Language {
   const lang = languages.get(language);
   if (!lang) throw new Error(`language not loaded: ${language}`);
   return lang;

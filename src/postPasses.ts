@@ -15,7 +15,7 @@ import { analyzeCoupling } from "./coupling";
 import { loadCoverage } from "./coverage";
 import { isGitRepo, getFileChurn } from "./git/churn";
 import { runExternalTools } from "./external/orchestrate";
-import { LangAdapter } from "./languages/adapter";
+import { LangAdapter, SyntaxTree } from "./languages/adapter";
 
 /** Sort findings deterministically by source position and kind. */
 export function sortFindings(f: Finding[]): void {
@@ -38,14 +38,14 @@ export function appendFindings(
 }
 
 /** Extract normalized clone tokens using the file's adapter. */
-export function tokensForTree(adapter: LangAdapter, tree: any): Token[] {
+export function tokensForTree(adapter: LangAdapter, tree: SyntaxTree): Token[] {
   return extractTokens(adapter, tree);
 }
 
 /** Compute CK class metrics and map methods to their enclosing classes. */
 export function applyClassPass(params: {
   language: LanguageId;
-  tree: any;
+  tree: SyntaxTree;
   result: FileResult;
 }): void {
   const ck = analyzeClasses({
@@ -92,7 +92,7 @@ function flagHighFanOut(r: FileResult, warnAt: number, failAt: number): void {
 /** Compute local import fan-in/fan-out and flag modules exceeding fan-out limits. */
 export function applyCouplingPass(
   results: FileResult[],
-  kept: { rel: string; language: LanguageId; source: string; tree: any }[],
+  kept: { rel: string; language: LanguageId; source: string; tree: SyntaxTree }[],
   config: CodeReadyConfig
 ): void {
   const coupling = analyzeCoupling(kept);

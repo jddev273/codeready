@@ -1,5 +1,5 @@
 // TypeScript/JavaScript adapter (tree-sitter-typescript / tree-sitter-javascript 0.20.x).
-import { LangAdapter, RawFunction, SyntaxNode, nodeText, ancestor, hasIntentComment, inferredName, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment, insideGuardIf } from "./adapter";
+import { LangAdapter, RawFunction, SyntaxNode, SyntaxTree, nodeId, nodeText, ancestor, hasIntentComment, inferredName, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment, insideGuardIf } from "./adapter";
 
 export const TYPESCRIPT_WASM = "tree-sitter-typescript.wasm";
 // The adapter also serves JavaScript (parsers.ts maps .js/.jsx/.mjs/.cjs to it).
@@ -64,7 +64,7 @@ function tsDecoratorNames(node: SyntaxNode): string[] {
   const parent = node.parent as SyntaxNode | null;
   if (!parent) return [];
   const sibs = parent.namedChildren as SyntaxNode[];
-  const idx = sibs.findIndex((s) => (s as SyntaxNode).id === (node as SyntaxNode).id);
+  const idx = sibs.findIndex((s) => nodeId(s) === nodeId(node));
   const names: string[] = [];
   for (let i = idx - 1; i >= 0; i--) {
     const s = sibs[i] as SyntaxNode;
@@ -138,9 +138,9 @@ function arrowInferredParam(fn: RawFunction): ParamInfo | null {
   if (fn.node.type !== "arrow_function") return null;
   if (fn.node.childForFieldName("parameters")) return null;
   const body = fn.node.childForFieldName("body") as SyntaxNode | null;
-  const bodyId = body ? (body as SyntaxNode).id : -1;
+  const bodyId = body ? nodeId(body) : -1;
   const param = (fn.node.namedChildren as SyntaxNode[]).find(
-    (c) => c.type === "identifier" && (c as SyntaxNode).id !== bodyId
+    (c) => c.type === "identifier" && nodeId(c) !== bodyId
   );
   if (!param) return null;
   return {
@@ -201,7 +201,7 @@ export const typescriptAdapter: LangAdapter = {
   functionKinds: FUNCTION_KINDS,
   skipPoorName: true,
 
-  discover(tree: any): RawFunction[] {
+  discover(tree: SyntaxTree): RawFunction[] {
     const out: RawFunction[] = [];
     const visit = (node: SyntaxNode, scope: TsScope) => {
       for (const child of node.namedChildren as SyntaxNode[]) {
@@ -260,7 +260,7 @@ export const typescriptAdapter: LangAdapter = {
   },
 
   /** Exported classes, interfaces, types and enums. */
-  exportedTypes(tree: any): ExportedType[] {
+  exportedTypes(tree: SyntaxTree): ExportedType[] {
     const out: ExportedType[] = [];
     const kinds: Record<string, string> = {
       class_declaration: "class",

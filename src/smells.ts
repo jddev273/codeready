@@ -5,7 +5,9 @@ import {
   LangAdapter,
   RawFunction,
   SyntaxNode,
+  SyntaxTree,
   makeNodeFinding,
+  nodeId,
   nodeText,
 } from "./languages/adapter";
 
@@ -54,7 +56,7 @@ function enclosingFnId(
 ): string | null {
   let cur: SyntaxNode | null = node.parent;
   while (cur) {
-    if (fnKinds.has(cur.type as string)) return byNodeId.get(cur.id) ?? null;
+    if (fnKinds.has(cur.type as string)) return byNodeId.get(nodeId(cur)) ?? null;
     cur = cur.parent;
   }
   return null;
@@ -78,7 +80,7 @@ function checkMagicNumbers(ctx: SmellCtx): void {
   const hotIds = new Set(ctx.functions.filter((f) => f.cyclomatic > 10).map((f) => f.id));
   if (hotIds.size === 0) return;
   const fnKinds = new Set(ctx.adapter.functionKinds);
-  const byNodeId = new Map<number, string>(ctx.functions.map((f) => [f.raw.node.id as number, f.id]));
+  const byNodeId = new Map<number, string>(ctx.functions.map((f) => [nodeId(f.raw.node), f.id]));
   for (const num of ctx.root.descendantsOfType(ctx.adapter.numberKinds) as SyntaxNode[]) {
     if (!isMagicCandidate(ctx.adapter, num)) continue;
     const enclosing = enclosingFnId(num, fnKinds, byNodeId);
@@ -176,7 +178,7 @@ function checkUnusedFunctions(ctx: SmellCtx): void {
 /** Inputs for smell analysis on one parsed file. */
 export interface SmellsInput {
   adapter: LangAdapter;
-  tree: any;
+  tree: SyntaxTree;
   file: string;
   functions: SmellFn[];
 }

@@ -1,5 +1,5 @@
 // Python adapter (tree-sitter-python 0.20.x).
-import { LangAdapter, RawFunction, SyntaxNode, nodeText, ancestor, hasIntentComment, inferredName, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment, insideGuardIf } from "./adapter";
+import { LangAdapter, RawFunction, SyntaxNode, SyntaxTree, nodeText, ancestor, hasIntentComment, inferredName, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment, insideGuardIf } from "./adapter";
 
 export const PYTHON_WASM = "tree-sitter-python.wasm";
 export const PYTHON_EXTENSIONS = [".py"];
@@ -120,7 +120,7 @@ export const pythonAdapter: LangAdapter = {
   functionKinds: FUNCTION_KINDS,
   skipPoorName: true,
 
-  discover(tree: any): RawFunction[] {
+  discover(tree: SyntaxTree): RawFunction[] {
     const out: RawFunction[] = [];
     const visit = (node: SyntaxNode, scope: PyScope) => {
       for (const child of node.namedChildren as SyntaxNode[]) {
@@ -185,7 +185,7 @@ export const pythonAdapter: LangAdapter = {
   },
 
   /** Public class definitions (no leading underscore). */
-  exportedTypes(tree: any): ExportedType[] {
+  exportedTypes(tree: SyntaxTree): ExportedType[] {
     const out: ExportedType[] = [];
     const rec = (node: SyntaxNode): void => {
       for (const c of node.namedChildren as SyntaxNode[]) {

@@ -18,7 +18,7 @@
 // - Rust's unimplemented! macro and empty bodies are stub idioms.
 // - No placeholder-return idiom: isPlaceholderReturn always returns false
 //   (`None` / `Default::default()` are legitimate contracts).
-import { LangAdapter, RawFunction, SyntaxNode, nodeText, ancestor, hasIntentComment, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment } from "./adapter";
+import { LangAdapter, RawFunction, SyntaxNode, SyntaxTree, nodeText, ancestor, hasIntentComment, ParamInfo, DeclaredName, ExportedType, walkBody, prevSiblingIsComment } from "./adapter";
 
 export const RUST_WASM = "tree-sitter-rust.wasm";
 export const RUST_EXTENSIONS = [".rs"];
@@ -162,7 +162,7 @@ export const rustAdapter: LangAdapter = {
   id: "rust",
   functionKinds: FUNCTION_KINDS,
 
-  discover(tree: any): RawFunction[] {
+  discover(tree: SyntaxTree): RawFunction[] {
     const out: RawFunction[] = [];
     const visit = (node: SyntaxNode, fnKind: "function" | "method") => {
       let pending: string[] = [];
@@ -218,7 +218,7 @@ export const rustAdapter: LangAdapter = {
   },
 
   /** `pub` structs, enums, unions, traits and type aliases. */
-  exportedTypes(tree: any): ExportedType[] {
+  exportedTypes(tree: SyntaxTree): ExportedType[] {
     const out: ExportedType[] = [];
     const rec = (node: SyntaxNode): void => {
       for (const c of node.namedChildren as SyntaxNode[]) {

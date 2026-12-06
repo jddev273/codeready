@@ -8,7 +8,7 @@ import {
 } from "./model";
 import { languageForFile } from "./parsers";
 import { ADAPTERS } from "./languages/registry";
-import { LangAdapter, RawFunction, startLine, endLine } from "./languages/adapter";
+import { LangAdapter, RawFunction, SyntaxTree, startLine, endLine } from "./languages/adapter";
 import { computeComplexity } from "./metrics/complexity";
 import { analyzeCompleteness } from "./completeness";
 import { analyzeSmells } from "./smells";
@@ -46,7 +46,7 @@ export interface FileAnalysisInput {
   absPath: string;
   root: string;
   source: string;
-  tree: any;
+  tree: SyntaxTree;
   securityMode: ToolMode;
 }
 
@@ -54,7 +54,7 @@ async function gatherFileFindings(ctx: {
   adapter: LangAdapter;
   language: LanguageId;
   rel: string;
-  tree: any;
+  tree: SyntaxTree;
   securityMode: ToolMode;
   fnCtx: { raw: RawFunction; id: string; loc: number; cyclomatic: number; cognitive: number }[];
 }) {

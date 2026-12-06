@@ -1,6 +1,6 @@
 // Duplication detection: normalized token-sequence clone detection (Type-1/2).
 import { Finding } from "../model";
-import { LangAdapter, SyntaxNode, nodeText, startLine } from "../languages/adapter";
+import { LangAdapter, SyntaxNode, SyntaxTree, nodeText, startLine } from "../languages/adapter";
 
 const WINDOW = 30;
 const MIN_LINES = 10;
@@ -72,7 +72,7 @@ const SKIP_CLONE_NODE_TYPES = new Set([
 ]);
 
 /** Normalized token stream for a whole file, in order (imports/interfaces excluded). */
-export function extractTokens(adapter: LangAdapter, tree: any): Token[] {
+export function extractTokens(adapter: LangAdapter, tree: SyntaxTree): Token[] {
   const out: Token[] = [];
   const visit = (node: SyntaxNode): void => {
     if (SKIP_CLONE_NODE_TYPES.has(node.type as string)) return;
@@ -172,20 +172,59 @@ function pairFromOccs(a: Occ, b: Occ, toks: Token[][]): Pair | null {
   };
 }
 
-function addPairsForOccGroup(occs: Occ[], toks: Token[][], pairs: Pair[]): void {
-  for (let x = 0; x < occs.length; x++) {
-    for (let y = x + 1; y < occs.length; y++) {
-      const pair = pairFromOccs(occs[x], occs[y], toks);
-      if (pair) pairs.push(pair);
+/** An occurrence pair in canonical order (earlier file, then earlier start). */
+interface OccPair {
+  p: Occ;
+  q: Occ;
+}
+
+function normalizeOccPair(a: Occ, b: Occ): OccPair {
+  const [p, q] =
+    a.fileIdx > b.fileIdx || (a.fileIdx === b.fileIdx && a.start > b.start) ? [b, a] : [a, b];
+  return { p, q };
+}
+
+function collectOccPairs(byHash: Map<number, Occ[]>): OccPair[] {
+  const out: OccPair[] = [];
+  for (const occs of byHash.values()) {
+    if (occs.length < 2) continue;
+    for (let x = 0; x < occs.length; x++) {
+      for (let y = x + 1; y < occs.length; y++) out.push(normalizeOccPair(occs[x], occs[y]));
+    }
+  }
+  return out;
+}
+
+/**
+ * Pairs on one diagonal (same file pair, same start offset) share a single
+ * token alignment: a match extended from the earliest uncovered start
+ * contains every later match on that diagonal, so each diagonal segment is
+ * extended once instead of once per window pair. Pairs skipped here are
+ * exactly the ones dropSubsumed would discard as subsumed.
+ */
+function extendDiagonal(group: OccPair[], toks: Token[][], out: Pair[]): void {
+  group.sort((a, b) => a.p.start - b.p.start);
+  let coveredEnd = -1;
+  for (const { p, q } of group) {
+    if (p.start <= coveredEnd) continue;
+    const pair = pairFromOccs(p, q, toks);
+    if (pair) {
+      out.push(pair);
+      coveredEnd = pair.aEnd;
     }
   }
 }
 
 function collectCandidatePairs(byHash: Map<number, Occ[]>, toks: Token[][]): Pair[] {
-  const pairs: Pair[] = [];
-  for (const occs of byHash.values()) {
-    if (occs.length >= 2) addPairsForOccGroup(occs, toks, pairs);
+  const byDiagonal = new Map<string, OccPair[]>();
+  for (const pair of collectOccPairs(byHash)) {
+    const key = `${pair.p.fileIdx}:${pair.q.fileIdx}:${pair.q.start - pair.p.start}`;
+    const group = byDiagonal.get(key) ?? [];
+    group.push(pair);
+    byDiagonal.set(key, group);
   }
+  const pairs: Pair[] = [];
+  for (const group of byDiagonal.values()) extendDiagonal(group, toks, pairs);
   return pairs;
 }
 
@@ -203,12 +242,28 @@ function isSubsumed(p: Pair, maximal: Pair[]): boolean {
   });
 }
 
+function filePairKey(aFile: string, bFile: string): string {
+  return aFile < bFile ? `${aFile}\x00${bFile}` : `${bFile}\x00${aFile}`;
+}
+
 function dropSubsumed(pairs: Pair[]): Pair[] {
   pairs.sort(
     (p, q) => q.aEnd - q.aStart - (p.aEnd - p.aStart) || p.aFile.localeCompare(q.aFile) || p.aStart - q.aStart
   );
   const maximal: Pair[] = [];
-  for (const p of pairs) if (!isSubsumed(p, maximal)) maximal.push(p);
+  // A pair can only be subsumed by a maximal pair over the same two files
+  // (covers() requires file equality on both sides), so the subsumption
+  // scan only ever needs the maximal pairs indexed under that file pair.
+  const byFilePair = new Map<string, Pair[]>();
+  for (const p of pairs) {
+    const key = filePairKey(p.aFile, p.bFile);
+    const candidates = byFilePair.get(key) ?? [];
+    if (!isSubsumed(p, candidates)) {
+      maximal.push(p);
+      candidates.push(p);
+      byFilePair.set(key, candidates);
+    }
+  }
   return maximal;
 }
 
