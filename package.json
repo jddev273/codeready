@@ -1,0 +1,48 @@
+{
+  "bin": {
+    "codeready": "./dist/cli.js",
+    "codeready-mcp": "./dist/mcp.js"
+  },
+  "dependencies": {
+    "tree-sitter-wasms": "^0.1.13",
+    "web-tree-sitter": "0.21.0"
+  },
+  "description": "Deterministic code quality and completeness metrics \u2014 a CLI gate for codebases, local-first, no network, no models.",
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "code-quality",
+    "metrics",
+    "complexity",
+    "static-analysis",
+    "cli"
+  ],
+  "license": "MIT",
+  "name": "codeready",
+  "scripts": {
+    "build": "tsc",
+    "build-tests": "tsc -p tsconfig.tests.json",
+    "prepublishOnly": "npm run build",
+    "test": "npm run build-tests && node --test dist-tests/tests/metrics.test.js dist-tests/tests/cleancode.test.js dist-tests/tests/analysis.test.js dist-tests/tests/compare.test.js dist-tests/tests/duplication.test.js dist-tests/tests/git.test.js dist-tests/tests/external.test.js dist-tests/tests/security.test.js dist-tests/tests/coupling.test.js dist-tests/tests/go.test.js dist-tests/tests/rust.test.js dist-tests/tests/java.test.js dist-tests/tests/php.test.js dist-tests/tests/csharp.test.js dist-tests/tests/typescript.test.js dist-tests/tests/python.test.js dist-tests/tests/classes.test.js dist-tests/tests/cli_mcp.test.js"
+  },
+  "version": "0.2.1",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jddev273/codeready.git"
+  },
+  "bugs": {
+    "url": "https://github.com/jddev273/codeready/issues"
+  },
+  "homepage": "https://github.com/jddev273/codeready#readme",
+  "files": [
+    "dist",
+    "examples",
+    "README.md",
+    "LICENSE"
+  ]
+}

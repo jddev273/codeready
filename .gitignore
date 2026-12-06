@@ -1,0 +1,19 @@
+# backup-exclusions 2026-11-17 (regenerable bulk)
+node_modules/
+.venv/
+venv/
+env/
+dist/
+build/
+out/
+.next/
+target/
+__pycache__/
+*.pyc
+*.tar.gz
+*.tgz
+bin/
+obj/
+coverage/
+.cache/
+.DS_Store

@@ -1,0 +1,7 @@
+{
+  "ignore": ["^tests/fixtures/"],
+  "tools": {
+    "ruff": { "mode": "required" },
+    "tsc": { "mode": "required" }
+  }
+}

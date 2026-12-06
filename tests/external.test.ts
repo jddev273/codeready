@@ -1,0 +1,303 @@
+// Unit tests for the external-linter orchestration layer — pure functions
+// only (config resolution, output parsers). No binaries are invoked.
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import {
+  DEFAULT_MODES,
+  loadConfig,
+  resolveMode,
+  toolExtraArgs,
+  toolTimeout,
+} from "../src/external/config";
+import {
+  parseEslintJson,
+  parseMypyOutput,
+  parsePhpstanJson,
+  parsePhpcsJson,
+  parseRuffJson,
+  parseTscOutput,
+  parseVultureOutput,
+  ruffSeverity,
+} from "../src/external/adapters";
+import { CodeReadyConfig, DEFAULT_TOOL_TIMEOUT_MS } from "../src/model";
+
+function tmpDir(): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "cr-external-"));
+}
+
+describe("config: defaults and precedence", () => {
+  it("defaults match DEFAULT_MODES when no config exists", () => {
+    const cfg = loadConfig(tmpDir());
+    assert.deepEqual(cfg, {});
+    for (const name of Object.keys(DEFAULT_MODES)) {
+      assert.equal(
+        resolveMode(name as any, undefined, cfg),
+        DEFAULT_MODES[name]
+      );
+    }
+    assert.equal(DEFAULT_MODES.vulture, "off");
+  });
+
+  it("codeready.json overrides defaults; tasks override tools", () => {
+    const dir = tmpDir();
+    const cfg: CodeReadyConfig = {
+      tools: { ruff: { mode: "required" }, mypy: { mode: "off" } },
+      tasks: {
+        ai_generated_review: {
+          tools: { ruff: "off", eslint: "required" },
+          security: "required",
+        },
+      },
+      security: { mode: "off" },
+    };
+    fs.writeFileSync(path.join(dir, "codeready.json"), JSON.stringify(cfg));
+
+    const loaded = loadConfig(dir);
+    // top-level tool override
+    assert.equal(resolveMode("ruff", undefined, loaded), "required");
+    assert.equal(resolveMode("mypy", undefined, loaded), "off");
+    // task override beats top-level
+    assert.equal(resolveMode("ruff", "ai_generated_review", loaded), "off");
+    assert.equal(resolveMode("eslint", "ai_generated_review", loaded), "required");
+    // task without override falls back to top-level
+    assert.equal(resolveMode("ruff", "refactor", loaded), "required");
+    // security: task override beats section mode
+    assert.equal(resolveMode("security", "ai_generated_review", loaded), "required");
+    assert.equal(resolveMode("security", undefined, loaded), "off");
+    // untouched names keep defaults
+    assert.equal(resolveMode("coupling", undefined, loaded), "advisory");
+    assert.equal(resolveMode("churn", undefined, loaded), "advisory");
+  });
+
+  it("walk-up finds config in parent; invalid JSON ignored; package.json key merges", () => {
+    const dir = tmpDir();
+    fs.writeFileSync(
+      path.join(dir, "codeready.json"),
+      JSON.stringify({ tools: { ruff: { mode: "required" } } })
+    );
+    const sub = path.join(dir, "a", "b");
+    fs.mkdirSync(sub, { recursive: true });
+    const loaded = loadConfig(sub);
+    assert.equal(resolveMode("ruff", undefined, loaded), "required");
+
+    // invalid JSON is ignored, not thrown
+    const bad = tmpDir();
+    fs.writeFileSync(path.join(bad, "codeready.json"), "{not json");
+    assert.deepEqual(loadConfig(bad), {});
+
+    // package.json "codeready" key merges over the file config
+    const pkg = tmpDir();
+    fs.writeFileSync(
+      path.join(pkg, "codeready.json"),
+      JSON.stringify({ tools: { ruff: { mode: "off" } } })
+    );
+    fs.writeFileSync(
+      path.join(pkg, "package.json"),
+      JSON.stringify({ codeready: { tools: { ruff: { mode: "required" } } } })
+    );
+    assert.equal(resolveMode("ruff", undefined, loadConfig(pkg)), "required");
+  });
+
+  it("toolTimeout and toolExtraArgs fall back to defaults", () => {
+    const cfg: CodeReadyConfig = {
+      tools: { ruff: { timeoutMs: 5000, args: ["--select", "F", 42 as any] } },
+    };
+    assert.equal(toolTimeout("ruff", cfg), 5000);
+    assert.equal(toolTimeout("mypy", cfg), DEFAULT_TOOL_TIMEOUT_MS);
+    assert.deepEqual(toolExtraArgs("ruff", cfg), ["--select", "F"]);
+    assert.deepEqual(toolExtraArgs("mypy", cfg), []);
+  });
+});
+
+describe("parsers: severity mapping", () => {
+  it("ruff: E9->fail, F->warning, else info; columns 1-based->0-based", () => {
+    assert.equal(ruffSeverity("E901"), "fail");
+    assert.equal(ruffSeverity("F841"), "warning");
+    assert.equal(ruffSeverity("E501"), "info");
+    assert.equal(ruffSeverity("I001"), "info");
+
+    const text = JSON.stringify([
+      { code: "E901", message: "SyntaxError", filename: "a.py", location: { row: 3, column: 5 } },
+      { code: "F841", message: "unused var", filename: "a.py", location: { row: 3, column: 1 } },
+      { code: "E501", message: "line too long", filename: "b.py", location: { row: 1, column: 1 } },
+      // duplicate of the first: deduped
+      { code: "E901", message: "SyntaxError", filename: "a.py", location: { row: 3, column: 5 } },
+    ]);
+    const fs_ = parseRuffJson(text, "/root");
+    assert.equal(fs_.length, 3);
+    // sorted by (file, line, ruleId)
+    assert.equal(fs_[0].file, "a.py");
+    assert.equal(fs_[0].ruleId, "E901");
+    assert.equal(fs_[0].severity, "fail");
+    assert.equal(fs_[0].column, 4);
+    assert.equal(fs_[0].evidence, "external");
+    assert.equal(fs_[0].source, "ruff");
+    assert.equal(fs_[0].kind, "external");
+    assert.ok(fs_[0].message.startsWith("[ruff E901]"));
+    assert.equal(fs_[1].ruleId, "F841");
+    assert.equal(fs_[1].severity, "warning");
+    assert.equal(fs_[2].file, "b.py");
+    assert.equal(fs_[2].severity, "info");
+    // bad JSON -> []
+    assert.deepEqual(parseRuffJson("nope", "/root"), []);
+  });
+
+  it("eslint: severity 2->fail, 1->warning; null ruleId handled", () => {
+    const text = JSON.stringify([
+      {
+        filePath: "/root/src/a.ts",
+        messages: [
+          { ruleId: "no-unused-vars", severity: 2, message: "x unused", line: 2, column: 3 },
+          { ruleId: null, severity: 1, message: "parse oops", line: 1, column: 1 },
+        ],
+      },
+    ]);
+    const fs_ = parseEslintJson(text, "/root");
+    assert.equal(fs_.length, 2);
+    assert.equal(fs_[0].file, "src/a.ts");
+    assert.equal(fs_[0].ruleId, "unknown");
+    assert.equal(fs_[0].severity, "warning");
+    assert.equal(fs_[1].ruleId, "no-unused-vars");
+    assert.equal(fs_[1].severity, "fail");
+    assert.equal(fs_[1].column, 2);
+    assert.equal(fs_[1].source, "eslint");
+    assert.ok(fs_[1].message.startsWith("[eslint no-unused-vars]"));
+  });
+
+  it("mypy: notes skipped, error->warning, code extracted, col optional", () => {
+    const text = [
+      "pkg/a.py:10:5: error: Incompatible types [assignment]",
+      "pkg/a.py:12: note: see this",
+      "pkg/b.py:3: error: Missing return [empty-body]",
+      "not a mypy line",
+    ].join("\n");
+    const fs_ = parseMypyOutput(text, "/root");
+    assert.equal(fs_.length, 2);
+    assert.equal(fs_[0].file, "pkg/a.py");
+    assert.equal(fs_[0].line, 10);
+    assert.equal(fs_[0].column, 4);
+    assert.equal(fs_[0].severity, "warning");
+    assert.equal(fs_[0].ruleId, "assignment");
+    assert.equal(fs_[0].source, "mypy");
+    assert.ok(fs_[0].message.startsWith("[mypy assignment]"));
+    assert.equal(fs_[1].ruleId, "empty-body");
+    assert.equal(fs_[1].column, 0);
+  });
+
+  it("tsc: parses path(line,col) lines as warnings", () => {
+    const text = "src/a.ts(4,7): error TS2322: Type 'x' is not assignable.\n";
+    const fs_ = parseTscOutput(text, "/root");
+    assert.equal(fs_.length, 1);
+    assert.equal(fs_[0].file, "src/a.ts");
+    assert.equal(fs_[0].line, 4);
+    assert.equal(fs_[0].column, 6);
+    assert.equal(fs_[0].severity, "warning");
+    assert.equal(fs_[0].ruleId, "TS2322");
+    assert.equal(fs_[0].source, "tsc");
+    assert.ok(fs_[0].message.startsWith("[tsc TS2322]"));
+  });
+
+  it("vulture: >=90% confidence->warning else info, kind dead_code", () => {
+    const text = [
+      "/root/a.py:10: unused function 'f' (95% confidence)",
+      "/root/a.py:20: unused import 'os' (60% confidence)",
+    ].join("\n");
+    const fs_ = parseVultureOutput(text, "/root");
+    assert.equal(fs_.length, 2);
+    assert.equal(fs_[0].kind, "dead_code");
+    assert.equal(fs_[0].severity, "warning");
+    assert.equal(fs_[0].source, "vulture");
+    assert.equal(fs_[0].file, "a.py");
+    assert.ok(fs_[0].message.includes("95% confidence"));
+    assert.equal(fs_[1].severity, "info");
+  });
+
+  it("phpstan: json files/messages parse as warnings with identifiers", () => {
+    const text = JSON.stringify({
+      totals: { errors: 0, file_errors: 2 },
+      files: {
+        "/root/src/a.php": {
+          errors: 2,
+          messages: [
+            {
+              message: "Parameter $x of method Foo::bar() has no type specified.",
+              line: 10,
+              ignorable: true,
+              identifier: "missingType.parameter",
+            },
+            { message: "Call to undefined method Baz::qux().", line: 20 },
+          ],
+        },
+      },
+      errors: [],
+    });
+    const fs_ = parsePhpstanJson(text, "/root");
+    assert.equal(fs_.length, 2);
+    assert.equal(fs_[0].file, "src/a.php");
+    assert.equal(fs_[0].line, 10);
+    assert.equal(fs_[0].severity, "warning");
+    assert.equal(fs_[0].ruleId, "missingType.parameter");
+    assert.equal(fs_[0].source, "phpstan");
+    assert.ok(fs_[0].message.startsWith("[phpstan missingType.parameter]"));
+    assert.equal(fs_[1].ruleId, undefined);
+    assert.ok(fs_[1].message.startsWith("[phpstan]"));
+  });
+
+  it("phpstan: garbage and empty files map return no findings", () => {
+    assert.deepEqual(parsePhpstanJson("not json", "/root"), []);
+    assert.deepEqual(
+      parsePhpstanJson(JSON.stringify({ totals: {}, files: {} }), "/root"),
+      []
+    );
+  });
+
+  it("phpcs: ERROR->warning, WARNING->info, sniff code as ruleId", () => {
+    const text = JSON.stringify({
+      totals: { errors: 1, warnings: 1, fixable: 2 },
+      files: {
+        "/root/src/a.php": {
+          errors: 1,
+          warnings: 1,
+          messages: [
+            {
+              message: "Opening brace of a class must be on the line after the definition",
+              source: "PSR12.Classes.ClassDeclaration.OpenBraceNewLine",
+              severity: 5,
+              fixable: true,
+              type: "ERROR",
+              line: 5,
+              column: 1,
+            },
+            {
+              message: "Line exceeds 120 characters",
+              source: "Generic.Files.LineLength.TooLong",
+              severity: 5,
+              fixable: false,
+              type: "WARNING",
+              line: 8,
+              column: 121,
+            },
+          ],
+        },
+      },
+    });
+    const fs_ = parsePhpcsJson(text, "/root");
+    assert.equal(fs_.length, 2);
+    assert.equal(fs_[0].file, "src/a.php");
+    assert.equal(fs_[0].line, 5);
+    assert.equal(fs_[0].column, 0);
+    assert.equal(fs_[0].severity, "warning");
+    assert.equal(fs_[0].ruleId, "PSR12.Classes.ClassDeclaration.OpenBraceNewLine");
+    assert.equal(fs_[0].source, "phpcs");
+    assert.ok(
+      fs_[0].message.startsWith(
+        "[phpcs PSR12.Classes.ClassDeclaration.OpenBraceNewLine]"
+      )
+    );
+    assert.equal(fs_[1].severity, "info");
+    assert.equal(fs_[1].column, 120);
+  });
+});

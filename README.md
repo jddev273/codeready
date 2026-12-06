@@ -1,0 +1,275 @@
+# CodeReady
+
+A code-quality gate only works if it runs every time — before every “done”, not just in CI. CodeReady is a local CLI and MCP gate built to be run that often: it answers in seconds. Its own 8,465-line source analyzes in ~1 second on a modest dev box, and a full audit of this repository takes ~4 seconds. Checks that take minutes to answer tend to be run later, then rarely, then not at all.
+
+Deterministic code quality and completeness metrics. No network, no models, no guessing: same tree in, byte-identical JSON out.
+
+**Languages (7):** Python, TypeScript/JavaScript, Go, Rust, Java, PHP, C# (`web-tree-sitter`).
+**External linters orchestrated (7):** `ruff`, `eslint`, `mypy`, `tsc`, `vulture`, `phpstan`, `phpcs`.
+**Interfaces:** CLI (`codeready`), stdio MCP server (`codeready-mcp`), SARIF 2.1.0 (`--sarif`).
+
+```mermaid
+flowchart LR
+  S["Source tree + codeready.json"] --> P["tree-sitter ASTs (7 languages)"]
+  S --> E["External linters (7 tools, parallel)"]
+  P --> M["Complexity, Completeness, Clones, Coupling, CK, Security"]
+  E --> N["Normalized Findings + Evidence Tiers"]
+  M --> N
+  N --> O["CLI Gate (0/1/2) · JSON · SARIF 2.1.0 · stdio MCP"]
+```
+
+## Quickstart
+
+```sh
+git clone https://github.com/jddev273/codeready.git
+cd codeready
+npm ci && npm run build
+node dist/cli.js analyze ./src --no-external
+# optional: expose `codeready` and `codeready-mcp` globally
+npm link
+```
+
+Sample run on CodeReady's own `src/` (`node dist/cli.js analyze ./src --no-external`):
+
+```text
+codeready analyze .../codeready/src
+gate: PASS   input: 5016d1a99dba4078
+files: 36   loc: 8465   functions: 888
+cyclomatic: avg 2.87, max 10   cognitive: avg 2.31, max 10
+readiness: 100/100
+findings: redundant_comment=9
+```
+
+That run takes ~1 second of wall-clock time; the full output continues with a top-hotspots list.
+
+## Commands
+
+```sh
+codeready analyze <path> [--json] [--sarif] [--top N] [--task T]
+         [--with ruff,mypy] [--without eslint] [--no-external]
+codeready audit <path> [--json]
+codeready hotspots <path> [--top N] [--json]
+codeready compare <before> <after> --task <task> [--json]
+         (<before>/<after> accept directory paths or git refs)
+codeready trend <path> [--last N]
+codeready record <path>
+codeready mcp   # stdio MCP server: analyze, audit, hotspots, compare, trend
+```
+
+Exit codes: `0` pass, `1` warning, `2` fail — wire it into CI or an agent loop.
+
+| Command | What it answers |
+|---|---|
+| `analyze` | Where is the complexity? Gate: fail if any function has cyclomatic > 15 or cognitive > 15; warn above 10. |
+| `audit` | Is the work actually finished? Stubs, SATD markers, empty exception handlers, placeholder returns. Fail on any stub; warn below readiness 90. |
+| `hotspots` | Riskiest functions: cognitive × churn when git history exists, else top-N by complexity. |
+| `compare` | Did this change make things worse? Task-aware gate over directories or git refs (see below). |
+| `trend` / `record` | Metric history per commit; regressions surface as deltas. |
+
+## External tool orchestration
+
+CodeReady does not reimplement linters — it calls them. When `ruff`,
+`eslint`, `mypy`, `tsc`, `vulture`, `phpstan`, or `phpcs` are installed
+(project-local `.venv`/`node_modules`/`vendor` first, then `PATH`), their
+JSON/text output is ingested, normalized into findings (`kind: "external"`,
+`evidence: "external"`, `source` + `ruleId` preserved), and folded into the gate. Installed tools run in parallel, so the gate's wall-clock stays close to the slowest single tool rather than the sum of all of them.
+
+Configure in `codeready.json` (discovered by walking up from the target):
+
+```json
+{
+  "tools": {
+    "ruff": { "mode": "required" },
+    "mypy": { "mode": "advisory", "args": ["--strict"] },
+    "vulture": { "mode": "off" }
+  },
+  "tasks": {
+    "ai_generated_review": { "tools": { "ruff": "required" } }
+  },
+  "security": { "mode": "required" },
+  "coupling": { "fanOutWarn": 10, "fanOutFail": 20 },
+  "churn": { "days": 90 }
+}
+```
+
+Modes: `required` (failures fail the gate), `advisory` (reported, soft),
+`off`. CLI flags `--with` / `--without` / `--no-external` override config.
+`--sarif` emits SARIF 2.1.0 for GitHub code scanning; see
+`examples/github-action.yml` for a PR-gate workflow.
+
+## Security pass
+
+Deterministic, tree-sitter based (no new dependencies):
+
+- **hardcoded_secret** — secret-shaped names (`*_key`, `password`, `token`…)
+  bound to high-entropy literals. Paths, URLs, and namespaced labels
+  (`"cj:access_token"`) are excluded — precision over recall.
+- **dangerous_call** — `eval`/`exec` (fail), `os.system`, `shell=True`,
+  `pickle.loads`, `yaml.load` without a Loader, `child_process.exec`.
+- **sql_injection** — SQL-keyword string + dynamic construction (`+` / f-string
+  / template interpolation) passed to `execute`/`query`/`raw`.
+- **bare_except** — `except:` / `except Exception:`.
+
+## Coupling
+
+Import graph over local modules: `fanOut` (imports) / `fanIn` (imported by)
+per file. `high_coupling` fires above the configured fan-out thresholds.
+Tells you where a change ripples before you make it.
+
+## Class metrics (CK subset)
+
+Per class/struct: **WMC** (sum of method cyclomatic), **DIT** (inheritance
+depth, local bases), **NOC** (direct children), **LCOM** (Henderson-Sellers
+cohesion, 0–1). Findings: `god_class` (WMC > 50, or > 30 with LCOM > 0.8),
+`deep_hierarchy` (DIT ≥ 5). Class-level CBO/RFC are deliberately absent —
+they need type resolution; syntactic guesses would be noisy, and module
+coupling already answers the practical question.
+
+## Duplication detection
+
+Normalized token-sequence clone detection (Type-1 exact + Type-2 renamed
+clones): identifiers → `ID`, numbers → `NUM`, strings → `STR`, then every
+30-token window is hashed and matching windows are extended to maximal
+length. A clone class needs ≥ 10 lines and 2+ occurrences; pervasive
+idiom (>50 occurrences) and generated migrations are excluded.
+
+`duplicationRate` (% of lines covered by any clone) is reported in the
+summary; each occurrence is a `[strong]`-evidence warning finding.
+`compare --task ai_generated_review` fails on any duplication —
+generated code must not copy-paste.
+
+## The completeness layer
+
+This is the differentiator. Linters check style; CodeReady checks whether the
+job was left unfinished:
+
+- **stub** — `pass`-only / `...` / `raise NotImplementedError` bodies, empty `{}` bodies, docstring-only bodies, `throw new Error("not implemented")`
+- **satd** — `TODO` / `FIXME` / `HACK` / `XXX` markers in comments
+- **empty_catch** — exception handlers that swallow silently
+- **placeholder_return** — `return {}` / `return []` in non-trivial functions
+
+Deliberate no-ops are respected, not flagged: a body with an explanatory
+comment ("best effort, ignore"), `@abstractmethod`s, and idiomatic empty TS
+constructors are not stubs. A `# TODO` comment is never an explanation.
+
+**Readiness score** (0–100, per file, LOC-weighted for the repo):
+
+```
+readiness = max(0, 100 − 12·stubs − 4·satd − 6·empty_catch − 4·placeholder_returns)
+```
+
+## Clean Code checks (Uncle Bob, evidence tier `[lore]`)
+
+Rule-of-thumb heuristics, honestly scoped to what static analysis can detect —
+no guessing at intent:
+
+- **long_function** — warn > 20 LOC, high-line > 40 (`[lore]` findings warn
+  on the default gate rather than hard-failing builds).
+- **many_params** — > 3 parameters suggests a parameter object.
+- **flag_argument** — boolean parameter: a flag means the function does two
+  things. TS requires an exact `: boolean` annotation so predicate callbacks
+  (`=> boolean`) don't false-positive; untyped languages also catch
+  `= True`/`= False` defaults.
+- **magic_number** — unnamed numeric literals in logic (existing check;
+  excludes -1/0/1 and array indices). Constants explain intent.
+- **commented_out_code** — comments that parse as code, verified with the real
+  parser (not a regex guess). Dead code with a pulse.
+- **redundant_comment** — comment whose tokens substantially overlap the code
+  it describes (the comment restates, doesn't explain). Skips doc-position
+  comments, questions, and NOTE:/WARNING: prefixes.
+- **missing_doc_comment** — exported/public functions, classes, and interfaces
+  without a leading doc comment. Internal helpers are exempt; the public
+  surface must explain itself. Test functions exempt; Python docstrings count.
+- **unexplained_complexity** — cognitive complexity ≥ 15 with zero comments.
+  Complex code with no explanation of *why* is the maintainability killer.
+
+The philosophy is enforced as a pair: `redundant_comment` +
+`commented_out_code` forbid noise; `missing_doc_comment` +
+`unexplained_complexity` require signal. Comment the why, not the what.
+
+## Compare tasks
+
+- `feature_addition` — fail on new warning-level findings or completeness regression
+- `refactor` — fail if total cyclomatic or cognitive complexity increased, or on new warning-level findings
+- `bugfix` — fail on new warning-level findings in touched code
+- `ai_generated_review` — fail on any remaining stub, SATD marker, dead code,
+  duplication, or security finding. External linter findings count as
+  new-severe findings under this task.
+
+## Churn × complexity
+
+When the target is a git repo, per-file commit churn (default 90-day window)
+is fused with complexity into a risk score:
+
+```
+risk = cognitive × (1 + ln(1 + churn))
+```
+
+`hotspots` ranks by risk instead of raw complexity. The best defect predictor
+in the literature is "complex *and* frequently changed" — this is that, as a
+number. `record` snapshots per-commit metrics to `.codeready/trend.jsonl`;
+`trend` shows history and `compare` reports regressions against it.
+
+## Metrics and evidence tiers
+
+Every finding carries its evidence tier — how much science backs the signal:
+
+| Tier | Meaning |
+|---|---|
+| `[strong]` | replicated across studies (e.g. unreachable code) |
+| `[moderate]` | some empirical support |
+| `[vendor]` | vendor default, limited independent validation (cognitive ≤ 15) |
+| `[lore]` | industry rule of thumb, no strong evidence (long methods, magic numbers) |
+| `[codeready]` | our own completeness heuristics — greenfield, no academic precedent |
+| `[external]` | a third-party tool's judgment, ingested verbatim (`ruff`, `eslint`, `mypy`, `tsc`, `vulture`, `phpstan`, `phpcs`) |
+
+Notes the research forced on us:
+
+- Cyclomatic "10" is McCabe's own 1976 recommendation, not an empirical
+  cutoff. We warn > 10, fail > 15 (NIST allows 15 with justification).
+- LOC is the strongest single defect correlate — complexity is always
+  reported alongside size, never alone.
+- Smell effects shrink after size normalization (Olbrich et al. 2010), so
+  `long_method` fires on lines **and** complexity jointly.
+- SATD is a *readiness* signal, not a defect predictor.
+
+## Cognitive complexity deviations from SonarSource
+
+Faithful to Campbell where it matters, with documented judgment calls:
+
+- `else if` chains are flat (+1 each, no nesting increase) in both languages.
+- Boolean operator chains (`a && b || c`) score +1 per maximal same-operator
+  run, +1 per alternation; conditions are scored at the *outer* nesting level
+  (`if (a && b)` at top level = +1 if, +1 for the chain).
+- `switch`/`case`: cases sit at the switch's level (+1 + outer nesting each),
+  no compounding.
+- Comprehensions count as loops (including `if` filters).
+
+## Determinism
+
+No timestamps, no randomness, sorted output. `inputHash` (sha256 of sorted
+paths + contents) lets you verify a rerun. Tested: two runs are byte-identical.
+External tools are the exception: their findings depend on the tool version,
+which is recorded in `externalTools` — pin your linters for reproducible gates.
+
+## Clone-detection exclusions
+
+Framework boilerplate is excluded from clone detection (never from metrics):
+Django `migrations/`, `apps.py`, `urlpatterns` files; Rails `db/migrate/`,
+`config/routes.rb`. Repetition there is convention, not debt. Add your own via
+`cloneIgnore` (regex list) in `codeready.json`. Deliberately conservative:
+`admin.py` is *not* excluded — it routinely carries real custom logic.
+
+## Limits (honest)
+
+- Won't judge architecture, naming, or correctness.
+- `unused_function` is a heuristic — framework-wired entry points (decorated
+  functions, exports) are excluded, but dynamic dispatch can still fool it.
+- Magic numbers only surface inside already-complex functions (CC > 10).
+- Minified/bundled files (`*.min.js`, `*.bundle.js`, `*.min.css`) are skipped.
+- Security pass is syntactic and currently covers Python and
+  TypeScript/JavaScript: it won't catch novel exfiltration, and
+  `hardcoded_secret` trades recall for precision (weak passwords may pass).
+- Churn needs a git repo with history; shallow clones understate risk.
+- Cognitive complexity won't match SonarQube number-for-number (documented
+  deviations above) — treat it as CodeReady's own dialect.

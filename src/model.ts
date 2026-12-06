@@ -1,0 +1,254 @@
+// Shared data model for CodeReady analysis results.
+// Everything here is JSON-serializable and deterministically ordered.
+
+/** Supported tree-sitter language identifiers. */
+export type LanguageId =
+  | "python"
+  | "typescript"
+  | "javascript"
+  | "go"
+  | "rust"
+  | "java"
+  | "php"
+  | "csharp";
+
+/** Source location (1-based line, 0-based column). */
+export interface Position {
+  line: number;
+  column: number;
+}
+
+/** Per-function complexity, size, and optional coverage/churn metrics. */
+export interface FunctionMetrics {
+  id: string;
+  file: string;
+  name: string;
+  kind: "function" | "method" | "arrow" | "lambda";
+  line: number;
+  endLine: number;
+  loc: number;
+  params: number;
+  returns: number;
+  cyclomatic: number;
+  cognitive: number;
+  nestingDepth: number;
+  coverage?: number;
+  churn?: number;
+  className?: string;
+}
+
+/** CK class/struct metrics (WMC, DIT, NOC, Henderson-Sellers LCOM). */
+export interface ClassMetrics {
+  id: string;
+  file: string;
+  name: string;
+  kind: "class" | "struct" | "interface" | "trait";
+  line: number;
+  endLine: number;
+  methodCount: number;
+  wmc: number;
+  dit: number;
+  noc: number;
+  lcom: number;
+}
+
+/** All finding rule identifiers across native passes and external linters. */
+export type FindingKind =
+  | "satd"
+  | "stub"
+  | "empty_catch"
+  | "placeholder_return"
+  | "long_method"
+  | "magic_number"
+  | "unreachable_code"
+  | "unused_function"
+  | "duplication"
+  | "external"
+  | "hardcoded_secret"
+  | "dangerous_call"
+  | "sql_injection"
+  | "bare_except"
+  | "high_coupling"
+  | "uncovered_complex"
+  | "missing_docstring"
+  | "dead_code"
+  | "god_class"
+  | "deep_hierarchy"
+  | "long_function"
+  | "many_params"
+  | "flag_argument"
+  | "commented_out_code"
+  | "redundant_comment"
+  | "poor_name"
+  | "missing_doc_comment"
+  | "unexplained_complexity";
+
+/** Finding severity level. */
+export type Severity = "info" | "warning" | "fail";
+
+/** Empirical backing tier attached to every finding. */
+export type EvidenceTier =
+  | "strong"
+  | "moderate"
+  | "vendor"
+  | "lore"
+  | "codeready"
+  | "external";
+
+/** Tool or subsystem that emitted a finding. */
+export type FindingSource =
+  | "codeready"
+  | "ruff"
+  | "eslint"
+  | "mypy"
+  | "tsc"
+  | "vulture"
+  | "coverage"
+  | "phpstan"
+  | "phpcs";
+
+/** Single diagnostic emitted by CodeReady or an orchestrated external tool. */
+export interface Finding {
+  kind: FindingKind;
+  file: string;
+  line: number;
+  column: number;
+  message: string;
+  functionId?: string;
+  severity: Severity;
+  evidence: EvidenceTier;
+  source?: FindingSource;
+  ruleId?: string;
+}
+
+/** Per-file metrics, class records, and sorted findings. */
+export interface FileResult {
+  file: string;
+  language: LanguageId;
+  loc: number;
+  functions: FunctionMetrics[];
+  classes: ClassMetrics[];
+  findings: Finding[];
+  readiness: number;
+  satdCount: number;
+  stubCount: number;
+  fanOut?: number;
+  fanIn?: number;
+  churn?: number;
+  coverage?: number;
+}
+
+/** Aggregated repository-wide metrics and finding counts. */
+export interface RepoSummary {
+  files: number;
+  loc: number;
+  functions: number;
+  avgCyclomatic: number;
+  maxCyclomatic: number;
+  avgCognitive: number;
+  maxCognitive: number;
+  readiness: number;
+  duplicationRate: number;
+  cloneClasses: number;
+  findings: Record<FindingKind, number>;
+}
+
+/** Group of 2+ matching code blocks across analyzed files. */
+export interface CloneClass {
+  id: string;
+  tokens: number;
+  lines: number;
+  occurrences: number;
+  locations: { file: string; line: number; endLine: number }[];
+}
+
+/** Complete output payload returned by `analyzeRoot`. */
+export interface AnalysisResult {
+  tool: "codeready";
+  version: string;
+  inputHash: string;
+  root: string;
+  files: FileResult[];
+  clones: CloneClass[];
+  summary: RepoSummary;
+  externalTools?: ExternalToolRun[];
+}
+
+/** Three-state gate outcome mapped to CLI exit codes 0/1/2. */
+export type GateVerdict = "pass" | "warning" | "fail";
+
+/** Gate decision and human-readable explanation lines. */
+export interface GateResult {
+  verdict: GateVerdict;
+  reasons: string[];
+}
+
+/** Supported external linter and type-checker identifiers. */
+export type ExternalToolId = "ruff" | "eslint" | "mypy" | "tsc" | "vulture" | "phpstan" | "phpcs";
+
+/** Enforcement policy for a tool or native check. */
+export type ToolMode = "required" | "advisory" | "off";
+
+/** Per-tool settings inside `codeready.json`. */
+export interface ToolConfig {
+  mode?: ToolMode;
+  args?: string[];
+  timeoutMs?: number;
+}
+
+/** Task-specific enforcement overrides inside `codeready.json`. */
+export interface TaskToolOverrides {
+  tools?: Partial<Record<ExternalToolId, ToolMode>>;
+  security?: ToolMode;
+  coupling?: ToolMode;
+}
+
+/** `codeready.json` configuration schema discovered by walking up from target root. */
+export interface CodeReadyConfig {
+  version?: number;
+  ignore?: string[];
+  tools?: Partial<Record<ExternalToolId | "coverage", ToolConfig>>;
+  tasks?: Record<string, TaskToolOverrides>;
+  security?: { mode?: ToolMode };
+  coupling?: { mode?: ToolMode; fanOutWarn?: number; fanOutFail?: number };
+  churn?: { mode?: ToolMode; days?: number };
+  cloneIgnore?: string[];
+}
+
+/** Execution summary for one orchestrated external tool. */
+export interface ExternalToolRun {
+  tool: ExternalToolId;
+  version: string;
+  findings: number;
+  durationMs: number;
+  mode: ToolMode;
+  error?: string;
+}
+
+/** Default per-tool subprocess timeout in milliseconds (120s). */
+export const DEFAULT_TOOL_TIMEOUT_MS = 120_000;
+
+/** Complexity × git churn hotspot entry. */
+export interface RiskHotspot {
+  file: string;
+  functionId?: string;
+  name: string;
+  line: number;
+  cyclomatic: number;
+  cognitive: number;
+  churn: number;
+  risk: number;
+}
+
+/** Single snapshot entry persisted in `.codeready/trend.jsonl`. */
+export interface TrendPoint {
+  commit: string;
+  date: string;
+  files: number;
+  readiness: number;
+  avgCognitive: number;
+  maxCognitive: number;
+  duplicationRate: number;
+  findings: number;
+  externalFindings: number;
+}

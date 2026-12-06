@@ -1,0 +1,126 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { analyzeRoot } from "../src/engine";
+import { compareAnalyses } from "../src/compare";
+
+function tmpDir(): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "cr-compare-"));
+}
+
+const BEFORE = `def handle(items):
+    total = 0
+    for i in items:
+        if i > 0:
+            total += i
+    return total
+`;
+
+const AFTER_FEATURE = `def handle(items):
+    total = 0
+    for i in items:
+        if i > 0:
+            total += i
+    return total
+
+
+def new_feature(flag):
+    # TODO: implement properly
+    pass
+`;
+
+const AFTER_REFACTOR = `def handle(items):
+    return sum(i for i in items if i > 0)
+`;
+
+describe("compare gate", () => {
+  it("feature_addition fails on new stub", async () => {
+    const dir = tmpDir();
+    const b = path.join(dir, "before");
+    const a = path.join(dir, "after");
+    fs.mkdirSync(b);
+    fs.mkdirSync(a);
+    fs.writeFileSync(path.join(b, "m.py"), BEFORE);
+    fs.writeFileSync(path.join(a, "m.py"), AFTER_FEATURE);
+    const r1 = await analyzeRoot(b, { skipExternal: true, skipChurn: true, skipCoverage: true });
+    const r2 = await analyzeRoot(a, { skipExternal: true, skipChurn: true, skipCoverage: true });
+    const c = compareAnalyses(r1, r2, "feature_addition");
+    assert.equal(c.gate.verdict, "fail");
+    assert.ok(c.gate.reasons.some((r) => r.includes("stub")));
+    assert.equal(c.newFindings.filter((f) => f.kind === "stub").length, 1);
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it("refactor passes when complexity drops", async () => {
+    const dir = tmpDir();
+    const b = path.join(dir, "before");
+    const a = path.join(dir, "after");
+    fs.mkdirSync(b);
+    fs.mkdirSync(a);
+    fs.writeFileSync(path.join(b, "m.py"), BEFORE);
+    fs.writeFileSync(path.join(a, "m.py"), AFTER_REFACTOR);
+    const r1 = await analyzeRoot(b, { skipExternal: true, skipChurn: true, skipCoverage: true });
+    const r2 = await analyzeRoot(a, { skipExternal: true, skipChurn: true, skipCoverage: true });
+    const c = compareAnalyses(r1, r2, "refactor");
+    assert.equal(c.gate.verdict, "pass");
+    assert.ok(c.complexityDelta <= 0); // comprehension: same branches, no increase
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it("ai_generated_review fails on leftover stubs", async () => {
+    const dir = tmpDir();
+    const b = path.join(dir, "before");
+    const a = path.join(dir, "after");
+    fs.mkdirSync(b);
+    fs.mkdirSync(a);
+    fs.writeFileSync(path.join(b, "m.py"), BEFORE);
+    fs.writeFileSync(path.join(a, "m.py"), AFTER_FEATURE);
+    const r1 = await analyzeRoot(b, { skipExternal: true, skipChurn: true, skipCoverage: true });
+    const r2 = await analyzeRoot(a, { skipExternal: true, skipChurn: true, skipCoverage: true });
+    const c = compareAnalyses(r1, r2, "ai_generated_review");
+    assert.equal(c.gate.verdict, "fail");
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it("line shifts do not create false newFindings", async () => {
+    const dir = tmpDir();
+    const b = path.join(dir, "before");
+    const a = path.join(dir, "after");
+    fs.mkdirSync(b);
+    fs.mkdirSync(a);
+    fs.writeFileSync(path.join(b, "m.py"), "def f():\n    pass\n");
+    fs.writeFileSync(path.join(a, "m.py"), "\n\n\ndef f():\n    pass\n");
+    const r1 = await analyzeRoot(b, { skipExternal: true, skipChurn: true, skipCoverage: true });
+    const r2 = await analyzeRoot(a, { skipExternal: true, skipChurn: true, skipCoverage: true });
+    const c = compareAnalyses(r1, r2, "feature_addition");
+    assert.equal(c.newFindings.length, 0);
+    assert.equal(c.resolvedFindings.length, 0);
+    assert.equal(c.gate.verdict, "pass");
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it("same-named methods in two classes do not collide and deleted fns subtract complexity", async () => {
+    const dir = tmpDir();
+    const b = path.join(dir, "before");
+    const a = path.join(dir, "after");
+    fs.mkdirSync(b);
+    fs.mkdirSync(a);
+    fs.writeFileSync(
+      path.join(b, "m.py"),
+      `class A:\n    def run(self, x):\n        return 1 if x else 0\n\nclass B:\n    def run(self, x):\n        if x > 1:\n            return 2\n        return 0\n\ndef obsolete(x):\n    if x:\n        return 1\n    return 0\n`
+    );
+    fs.writeFileSync(
+      path.join(a, "m.py"),
+      `class A:\n    def run(self, x):\n        return 1 if x else 0\n\nclass B:\n    def run(self, x):\n        if x > 1:\n            return 2\n        return 0\n`
+    );
+    const r1 = await analyzeRoot(b, { skipExternal: true, skipChurn: true, skipCoverage: true });
+    const r2 = await analyzeRoot(a, { skipExternal: true, skipChurn: true, skipCoverage: true });
+    const c = compareAnalyses(r1, r2, "refactor");
+    assert.ok(c.complexityDelta < 0);
+    assert.ok(c.cognitiveDelta < 0);
+    assert.equal(c.gate.verdict, "pass");
+    fs.rmSync(dir, { recursive: true });
+  });
+});

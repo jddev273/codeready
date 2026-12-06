@@ -1,0 +1,1 @@
+{"compilerOptions":{"esModuleInterop":true,"module":"CommonJS","moduleResolution":"node","outDir":"dist-tests","skipLibCheck":true,"strict":true,"target":"ES2022"},"include":["tests/**/*.ts","src/**/*"]}

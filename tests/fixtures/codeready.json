@@ -1,0 +1,1 @@
+{"_comment":"Fixture-local config: cleancode fixtures use deliberately repetitive branches to hit cognitive thresholds; that repetition is not a clone signal.","cloneIgnore":["cleancode\\."]}

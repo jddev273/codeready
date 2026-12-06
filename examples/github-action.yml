@@ -1,0 +1,59 @@
+# Example: CodeReady as a PR gate with SARIF upload to code scanning.
+# Copy to .github/workflows/codeready.yml in your repo.
+name: codeready-gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  codeready:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # needed for churn x complexity and git-ref compare
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install CodeReady from source
+        run: |
+          git clone --depth 1 https://github.com/jddev273/codeready.git /tmp/codeready
+          npm --prefix /tmp/codeready ci
+          npm --prefix /tmp/codeready run build
+
+      - name: Optional linters (ingested by the orchestrator when present)
+        run: |
+          pip install ruff mypy || true
+          npm install -g eslint || true
+
+      - name: Analyze + SARIF
+        run: |
+          set +e
+          node /tmp/codeready/dist/cli.js analyze . --sarif > codeready.sarif
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            node /tmp/codeready/dist/cli.js compare "${{ github.event.pull_request.base.sha }}" . --task ai_generated_review
+          else
+            node /tmp/codeready/dist/cli.js analyze .
+          fi
+          rc=$?
+          set -e
+          # Fail the job on exit 2 (FAIL); exit 1 (WARNING) passes with annotations
+          [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]
+
+      - name: Record trend
+        if: github.ref == 'refs/heads/main'
+        run: node /tmp/codeready/dist/cli.js record .
+
+      - name: Upload SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: codeready.sarif
