@@ -29,7 +29,7 @@ import {
 import { Token } from "./metrics/duplication";
 import { SyntaxTree } from "./languages/adapter";
 
-export const VERSION = "0.2.5";
+export const VERSION = "0.3.0";
 
 const SKIP_DIRS = new Set([
   "node_modules", ".git", "dist", "dist-tests", "build",
@@ -84,6 +84,10 @@ export interface AnalyzeOptions {
   skipCoupling?: boolean;
   skipChurn?: boolean;
   skipCoverage?: boolean;
+  /** Absolute paths to analyze instead of discovering files under the root (diff-scoped runs). */
+  onlyFiles?: string[];
+  /** Permit an empty file set (a clean diff) instead of emitting no_analyzable_files. */
+  allowEmpty?: boolean;
 }
 
 const KNOWN_TOOLS: ExternalToolId[] = [
@@ -212,8 +216,8 @@ function noAnalyzableFilesResult(): FileResult {
   };
 }
 
-function collectSortedFiles(absRoot: string, ignore?: string[]): string[] {
-  return [...discoverFiles(absRoot)]
+function collectSortedFiles(absRoot: string, ignore?: string[], onlyFiles?: string[]): string[] {
+  return [...(onlyFiles ?? discoverFiles(absRoot))]
     .filter((p) => !matchesAnyRegex(toPosixRel(absRoot, p), ignore))
     .sort((a, b) => toPosixRel(absRoot, a).localeCompare(toPosixRel(absRoot, b)));
 }
@@ -237,11 +241,16 @@ function pushBatchItem(ctx: {
   return item.result.loc;
 }
 
-async function parseAndAnalyzeBatch(
-  absRoot: string,
-  config: CodeReadyConfig,
-  securityMode: ToolMode
-): Promise<ParsedBatch> {
+interface BatchRequest {
+  absRoot: string;
+  config: CodeReadyConfig;
+  securityMode: ToolMode;
+  /** Diff-scoped runs name their files; full runs discover them. */
+  onlyFiles?: string[];
+}
+
+async function parseAndAnalyzeBatch(request: BatchRequest): Promise<ParsedBatch> {
+  const { absRoot, config, securityMode, onlyFiles } = request;
   const hash = crypto.createHash("sha256");
   const state = {
     results: [] as FileResult[],
@@ -249,7 +258,7 @@ async function parseAndAnalyzeBatch(
     kept: [] as { rel: string; language: LanguageId; source: string; tree: SyntaxTree }[],
   };
   let totalLoc = 0;
-  for (const absPath of collectSortedFiles(absRoot, config.ignore)) {
+  for (const absPath of collectSortedFiles(absRoot, config.ignore, onlyFiles)) {
     const rel = toPosixRel(absRoot, absPath);
     const item = await analyzeBatchFile({ absPath, absRoot, rel, securityMode, hash });
     totalLoc += pushBatchItem({ state, rel, item, cloneIgnore: config.cloneIgnore });
@@ -284,8 +293,8 @@ export async function analyzeRoot(root: string, opts: AnalyzeOptions = {}): Prom
   const absRoot = path.resolve(root);
   const config = applyToolOverrides(loadConfig(absRoot), opts);
   const securityMode = opts.skipSecurity ? "off" : resolveMode("security", opts.task, config);
-  const batch = await parseAndAnalyzeBatch(absRoot, config, securityMode);
-  if (batch.results.length === 0) batch.results.push(noAnalyzableFilesResult());
+  const batch = await parseAndAnalyzeBatch({ absRoot, config, securityMode, onlyFiles: opts.onlyFiles });
+  if (batch.results.length === 0 && !opts.allowEmpty) batch.results.push(noAnalyzableFilesResult());
   const byFile = new Map(batch.results.map((r) => [r.file, r]));
   const dup = applyDuplicationPass({ streams: batch.tokenStreams, totalLoc: batch.totalLoc, byFile });
   const externalTools = await runPostPasses({ absRoot, batch, byFile, opts, config });

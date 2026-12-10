@@ -1,0 +1,370 @@
+// v0.3.0 integration tests: diff scope, baseline ratchet, init and hooks.
+// Everything runs through the real CLI entry point in real git repositories,
+// and exit codes are asserted, not just output text.
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "child_process";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+
+const CLI_JS = path.join(__dirname, "..", "src", "cli.js");
+const CLEAN = "def add(a, b):\n    return a + b\n";
+const STUB = "def unfinished():\n    pass\n";
+
+function tmp(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function git(dir: string, args: string[]): string {
+  return execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+}
+
+function repo(prefix = "cr-v03-"): string {
+  const dir = tmp(prefix);
+  git(dir, ["init", "-q"]);
+  git(dir, ["config", "user.email", "test@example.com"]);
+  git(dir, ["config", "user.name", "Test"]);
+  return dir;
+}
+
+function commitAll(dir: string, message = "initial"): void {
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-q", "-m", message]);
+}
+
+function write(dir: string, name: string, content: string): void {
+  const file = path.join(dir, name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+}
+
+interface Run {
+  code: number;
+  out: string;
+  err: string;
+}
+
+function cli(args: string[], cwd: string, input?: string): Run {
+  const r = spawnSync(process.execPath, [CLI_JS, ...args], { cwd, encoding: "utf8", input });
+  return { code: r.status ?? -1, out: r.stdout ?? "", err: r.stderr ?? "" };
+}
+
+function audit(dir: string, extra: string[] = []): Run {
+  return cli(["audit", dir, "--no-external", ...extra], dir);
+}
+
+function complexFn(branches: number): string {
+  const lines = ["def decide(x):"];
+  for (let i = 0; i < branches; i++) lines.push(`    if x == ${i}:\n        return ${i}`);
+  lines.push("    return -1\n");
+  return lines.join("\n");
+}
+
+describe("diff-scoped runs (--changed / --staged)", () => {
+  it("clean tree passes with an explicit zero-file scope", () => {
+    const dir = repo();
+    write(dir, "a.py", CLEAN);
+    commitAll(dir);
+    const r = audit(dir, ["--changed"]);
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.match(r.out, /scope: changed files \(0 supported files\)/);
+    assert.match(r.out, /pass: nothing changed/);
+  });
+
+  it("unstaged stub fails, clean unstaged edit passes", () => {
+    const dir = repo();
+    write(dir, "a.py", CLEAN);
+    commitAll(dir);
+    write(dir, "a.py", CLEAN + STUB);
+    const bad = audit(dir, ["--changed"]);
+    assert.equal(bad.code, 2, bad.out);
+    assert.match(bad.out, /scope: changed files \(1 supported file\)/);
+    assert.match(bad.out, /stub/);
+    write(dir, "a.py", CLEAN + "\ndef sub(a, b):\n    return a - b\n");
+    assert.equal(audit(dir, ["--changed"]).code, 0);
+  });
+
+  it("--staged sees only the index", () => {
+    const dir = repo();
+    write(dir, "a.py", CLEAN);
+    commitAll(dir);
+    write(dir, "a.py", CLEAN + STUB);
+    assert.equal(audit(dir, ["--staged"]).code, 0, "unstaged stub must not leak into --staged");
+    git(dir, ["add", "a.py"]);
+    const r = audit(dir, ["--staged"]);
+    assert.equal(r.code, 2, r.out);
+    assert.match(r.out, /scope: staged files \(1 supported file\)/);
+  });
+
+  it("untracked supported files count, unsupported files do not", () => {
+    const dir = repo();
+    write(dir, "a.py", CLEAN);
+    commitAll(dir);
+    write(dir, "notes.txt", "TODO: not code\n");
+    write(dir, "data.json", "{}\n");
+    assert.equal(audit(dir, ["--changed"]).code, 0);
+    write(dir, "new.py", STUB);
+    assert.equal(audit(dir, ["--changed"]).code, 2);
+  });
+
+  it("deleted files drop out and renames analyze the new path", () => {
+    const dir = repo();
+    write(dir, "gone.py", STUB);
+    write(dir, "keep.py", CLEAN);
+    commitAll(dir);
+    fs.rmSync(path.join(dir, "gone.py"));
+    const deleted = audit(dir, ["--changed"]);
+    assert.equal(deleted.code, 0, deleted.out);
+    assert.match(deleted.out, /0 supported files/);
+    git(dir, ["checkout", "--", "gone.py"]);
+    fs.rmSync(path.join(dir, "gone.py"));
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "remove stub"]);
+    git(dir, ["mv", "keep.py", "renamed.py"]);
+    const renamed = audit(dir, ["--changed", "--json"]);
+    assert.equal(renamed.code, 0, renamed.out);
+    const parsed = JSON.parse(renamed.out);
+    assert.deepEqual(parsed.files.map((f: any) => f.file), ["renamed.py"]);
+    assert.equal(parsed.scope.mode, "changed");
+  });
+
+  it("outside a git repo it fails clearly instead of checking everything", () => {
+    const dir = tmp("cr-nogit-");
+    write(dir, "a.py", STUB);
+    const r = audit(dir, ["--changed"]);
+    assert.equal(r.code, 2);
+    assert.match(r.err, /needs a git repository/);
+  });
+
+  it("works before the first commit", () => {
+    const dir = repo();
+    write(dir, "a.py", STUB);
+    assert.equal(audit(dir, ["--changed"]).code, 2);
+    git(dir, ["add", "a.py"]);
+    assert.equal(audit(dir, ["--staged"]).code, 2);
+  });
+
+  it("analyze accepts the same diff scope", () => {
+    const dir = repo();
+    write(dir, "a.py", CLEAN);
+    commitAll(dir);
+    write(dir, "b.py", CLEAN.replace("add", "add_more"));
+    const r = cli(["analyze", dir, "--no-external", "--changed"], dir);
+    assert.match(r.out, /scope: changed files \(1 supported file\)/);
+    assert.match(r.out, /files: 1/);
+  });
+});
+
+describe("baseline ratchet", () => {
+  function baselinedRepo(): string {
+    const dir = repo("cr-base-");
+    write(dir, "a.py", CLEAN + STUB);
+    const r = cli(["baseline", dir, "--no-external"], dir);
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.ok(fs.existsSync(path.join(dir, ".codeready-baseline.json")));
+    return dir;
+  }
+
+  it("existing debt passes and new debt fails", () => {
+    const dir = baselinedRepo();
+    assert.equal(audit(dir).code, 2, "without the baseline the stub still fails");
+    assert.equal(audit(dir, ["--baseline"]).code, 0, "accepted debt must not block");
+    write(dir, "b.py", "def also_unfinished():\n    pass\n");
+    const r = audit(dir, ["--baseline"]);
+    assert.equal(r.code, 2, r.out);
+    assert.match(r.out, /also_unfinished|b\.py/);
+  });
+
+  it("fixing debt passes and line movement does not resurrect it", () => {
+    const dir = baselinedRepo();
+    write(dir, "a.py", "\n\n\n\n\n" + CLEAN + STUB);
+    assert.equal(audit(dir, ["--baseline"]).code, 0, "same stub, lower in the file");
+    write(dir, "a.py", CLEAN);
+    assert.equal(audit(dir, ["--baseline"]).code, 0, "fixed debt must not fail");
+  });
+
+  it("counts are ratcheted, not just kinds", () => {
+    const dir = repo("cr-base-count-");
+    write(dir, "a.py", "def f():\n    # TODO: later\n    return 1\n");
+    assert.equal(cli(["baseline", dir, "--no-external"], dir).code, 0);
+    assert.equal(audit(dir, ["--baseline"]).code, 0);
+    write(dir, "a.py", "def f():\n    # TODO: later\n    # TODO: later\n    return 1\n");
+    const one = JSON.parse(audit(dir, ["--baseline", "--json"]).out);
+    assert.equal(one.summary.findings.satd, 1, "one accepted, one new: counts ratchet, kinds do not");
+    write(dir, "a.py", "def f():\n" + "    # TODO: later\n".repeat(5) + "    return 1\n");
+    assert.notEqual(audit(dir, ["--baseline"]).code, 0, "enough new SATD drops readiness and warns");
+  });
+
+  it("worsened complexity fails as a complexity_regression", () => {
+    const dir = repo("cr-base-cc-");
+    write(dir, "a.py", complexFn(2));
+    assert.equal(cli(["baseline", dir, "--no-external"], dir).code, 0);
+    assert.equal(audit(dir, ["--baseline"]).code, 0);
+    write(dir, "a.py", complexFn(20));
+    const r = audit(dir, ["--baseline", "--json"]);
+    assert.equal(r.code, 2, r.out);
+    const kinds = JSON.parse(r.out).files.flatMap((f: any) => f.findings.map((x: any) => x.kind));
+    assert.ok(kinds.includes("complexity_regression"), kinds.join(","));
+  });
+
+  it("missing and corrupt baselines fail clearly, never silently pass", () => {
+    const dir = repo("cr-base-bad-");
+    write(dir, "a.py", CLEAN);
+    const missing = audit(dir, ["--baseline"]);
+    assert.equal(missing.code, 2);
+    assert.match(missing.err, /baseline file not found/);
+    write(dir, ".codeready-baseline.json", "not json {");
+    const corrupt = audit(dir, ["--baseline"]);
+    assert.equal(corrupt.code, 2);
+    assert.match(corrupt.err, /not valid JSON/);
+    write(dir, ".codeready-baseline.json", JSON.stringify({ version: 9 }));
+    assert.equal(audit(dir, ["--baseline"]).code, 2);
+  });
+
+  it("overwrite is refused without --force and accepted with it", () => {
+    const dir = baselinedRepo();
+    write(dir, "b.py", "def newer():\n    pass\n");
+    assert.equal(cli(["baseline", dir, "--no-external"], dir).code, 2);
+    assert.equal(cli(["baseline", dir, "--no-external", "--force"], dir).code, 0);
+    assert.equal(audit(dir, ["--baseline"]).code, 0, "forced baseline accepts the current tree");
+  });
+});
+
+describe("codeready init", () => {
+  it("dry run writes nothing", () => {
+    const dir = repo("cr-init-dry-");
+    const r = cli(["init", dir, "--all", "--dry-run"], dir);
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.match(r.out, /dry run, nothing written/);
+    assert.match(r.out, /would write/);
+    assert.equal(fs.existsSync(path.join(dir, ".claude")), false);
+    assert.equal(fs.existsSync(path.join(dir, ".pre-commit-config.yaml")), false);
+  });
+
+  it("fresh init writes all five, JSON parses, second run is a no-op", () => {
+    const dir = repo("cr-init-");
+    const r = cli(["init", dir, "--all"], dir);
+    assert.equal(r.code, 0, r.out + r.err);
+    const claude = JSON.parse(fs.readFileSync(path.join(dir, ".claude/settings.json"), "utf8"));
+    assert.match(JSON.stringify(claude.hooks.Stop), /hook claude/);
+    const codex = JSON.parse(fs.readFileSync(path.join(dir, ".codex/hooks.json"), "utf8"));
+    assert.match(JSON.stringify(codex.hooks.Stop), /hook codex/);
+    const cursor = JSON.parse(fs.readFileSync(path.join(dir, ".cursor/hooks.json"), "utf8"));
+    assert.equal(cursor.version, 1);
+    assert.match(JSON.stringify(cursor.hooks.stop), /hook cursor/);
+    assert.match(fs.readFileSync(path.join(dir, ".pre-commit-config.yaml"), "utf8"), /id: codeready/);
+    const ci = fs.readFileSync(path.join(dir, ".github/workflows/codeready.yml"), "utf8");
+    assert.match(ci, /name: codeready/);
+    assert.match(ci, /audit/);
+    const before = fs.readFileSync(path.join(dir, ".claude/settings.json"), "utf8");
+    const again = cli(["init", dir, "--all"], dir);
+    assert.equal(again.code, 0, again.out);
+    assert.match(again.out, /\[skip\] claude/);
+    assert.equal(fs.readFileSync(path.join(dir, ".claude/settings.json"), "utf8"), before);
+  });
+
+  it("merges existing agent config and pre-commit repos", () => {
+    const dir = repo("cr-init-merge-");
+    write(dir, ".claude/settings.json", JSON.stringify({
+      permissions: { allow: ["Bash(ls)"] },
+      hooks: { Stop: [{ hooks: [{ type: "command", command: "echo mine" }] }] },
+    }, null, 2));
+    write(dir, ".pre-commit-config.yaml", "- repo: https://example.com/hooks\n  rev: v1\n  hooks:\n    - id: other\n");
+    const r = cli(["init", dir, "--claude", "--pre-commit"], dir);
+    assert.equal(r.code, 0, r.out + r.err);
+    const claude = JSON.parse(fs.readFileSync(path.join(dir, ".claude/settings.json"), "utf8"));
+    assert.deepEqual(claude.permissions.allow, ["Bash(ls)"], "user settings survive");
+    assert.equal(claude.hooks.Stop.length, 2, "user hook plus CodeReady hook");
+    const yaml = fs.readFileSync(path.join(dir, ".pre-commit-config.yaml"), "utf8");
+    assert.match(yaml, /id: other/);
+    assert.match(yaml, /id: codeready/);
+  });
+
+  it("refuses invalid JSON and never overwrites existing CI", () => {
+    const dir = repo("cr-init-refuse-");
+    write(dir, ".claude/settings.json", "{ broken");
+    write(dir, ".github/workflows/codeready.yml", "name: mine\n");
+    const r = cli(["init", dir, "--claude", "--ci"], dir);
+    assert.equal(r.code, 2, r.out);
+    assert.match(r.out, /\[refuse\] claude/);
+    assert.equal(fs.readFileSync(path.join(dir, ".claude/settings.json"), "utf8"), "{ broken");
+    assert.equal(fs.readFileSync(path.join(dir, ".github/workflows/codeready.yml"), "utf8"), "name: mine\n");
+  });
+});
+
+describe("agent hooks, executed for real", () => {
+  function hookedRepo(): string {
+    const dir = repo("cr-hook-");
+    write(dir, "a.py", CLEAN);
+    commitAll(dir);
+    const r = cli(["init", dir, "--all", "--command", `${process.execPath} ${CLI_JS}`], dir);
+    assert.equal(r.code, 0, r.out + r.err);
+    return dir;
+  }
+
+  function shell(command: string, cwd: string, input: string): Run {
+    const r = spawnSync(command, { cwd, shell: true, encoding: "utf8", input });
+    return { code: r.status ?? -1, out: r.stdout ?? "", err: r.stderr ?? "" };
+  }
+
+  it("the generated Claude Code Stop hook blocks bad changes and passes clean ones", () => {
+    const dir = hookedRepo();
+    const settings = JSON.parse(fs.readFileSync(path.join(dir, ".claude/settings.json"), "utf8"));
+    const command = settings.hooks.Stop[0].hooks[0].command as string;
+    write(dir, "a.py", CLEAN + STUB);
+    const bad = shell(command, dir, JSON.stringify({ hook_event_name: "Stop", stop_hook_active: false }));
+    assert.equal(bad.code, 0, bad.err);
+    const decision = JSON.parse(bad.out);
+    assert.equal(decision.decision, "block");
+    assert.match(decision.reason, /a\.py/);
+    assert.match(decision.reason, /stub/);
+    write(dir, "a.py", CLEAN + "\ndef sub(a, b):\n    return a - b\n");
+    const clean = shell(command, dir, JSON.stringify({ hook_event_name: "Stop", stop_hook_active: false }));
+    assert.equal(clean.code, 0);
+    assert.equal(clean.out.trim(), "", "clean turn ends in silence");
+  });
+
+  it("the loop guard lets an already-continued turn end", () => {
+    const dir = hookedRepo();
+    write(dir, "a.py", CLEAN + STUB);
+    const r = cli(["hook", "claude", dir], dir, JSON.stringify({ stop_hook_active: true }));
+    assert.equal(r.code, 0);
+    assert.equal(r.out.trim(), "");
+  });
+
+  it("Codex gets a JSON block decision and Cursor gets a follow-up message", () => {
+    const dir = hookedRepo();
+    write(dir, "a.py", CLEAN + STUB);
+    const codex = cli(["hook", "codex", dir], dir, JSON.stringify({ stop_hook_active: false }));
+    assert.equal(JSON.parse(codex.out).decision, "block");
+    const cursor = cli(["hook", "cursor", dir], dir, JSON.stringify({ hook_event_name: "stop" }));
+    assert.match(JSON.parse(cursor.out).followup_message, /CodeReady gate failed/);
+    write(dir, "a.py", CLEAN);
+    assert.deepEqual(JSON.parse(cli(["hook", "codex", dir], dir, "{}").out), {});
+    assert.deepEqual(JSON.parse(cli(["hook", "cursor", dir], dir, "{}").out), {});
+  });
+
+  it("the generated pre-commit entry blocks staged stubs and passes clean stages", () => {
+    const dir = hookedRepo();
+    const yaml = fs.readFileSync(path.join(dir, ".pre-commit-config.yaml"), "utf8");
+    const entry = /entry:\s*(.+)/.exec(yaml)![1].trim();
+    write(dir, "a.py", CLEAN + STUB);
+    git(dir, ["add", "a.py"]);
+    const bad = shell(entry, dir, "");
+    assert.notEqual(bad.code, 0, "staged stub must block the commit");
+    assert.match(bad.err, /stub/);
+    write(dir, "a.py", CLEAN + "\ndef sub(a, b):\n    return a - b\n");
+    git(dir, ["add", "a.py"]);
+    assert.equal(shell(entry, dir, "").code, 0);
+  });
+
+  it("hooks respect the baseline", () => {
+    const dir = hookedRepo();
+    write(dir, "a.py", CLEAN + STUB);
+    assert.equal(cli(["baseline", dir, "--no-external"], dir).code, 0);
+    const r = cli(["hook", "claude", dir], dir, JSON.stringify({ stop_hook_active: false }));
+    assert.equal(r.code, 0);
+    assert.equal(r.out.trim(), "", "accepted debt does not block the turn");
+  });
+});

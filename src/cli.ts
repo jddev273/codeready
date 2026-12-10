@@ -1,83 +1,42 @@
 #!/usr/bin/env node
-// codeready CLI: analyze | audit | hotspots | compare | trend | record | mcp
+// codeready CLI entry point: usage, dispatch, and the commands small enough
+// to live here. The gate commands and the integration commands have their
+// own modules under commands/, so this file stays a table of contents.
 import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { analyzeRoot, VERSION, AnalyzeOptions } from "./engine";
-import { formatAnalyze, formatAudit, formatHotspots, formatCompare, gateForRepo, toJsonResult } from "./output";
+import { analyzeRoot, VERSION } from "./engine";
+import { formatCompare } from "./output";
 import { compareAnalyses, CompareTask } from "./compare";
-import { toSarif } from "./sarif";
 import { recordTrend, readTrends } from "./trend";
 import { getHeadCommit, isGitRepo } from "./git/churn";
-import { loadConfig } from "./external/config";
-import { AnalysisResult, CodeReadyConfig, GateVerdict } from "./model";
+import { CliFlags, exitFor, isMissingPath, parseFlags, TASKS } from "./commands/args";
+import { runAnalyzeLikeCmd, runBaselineCmd } from "./commands/analyze";
+import { runHookCmd, runInitCmd } from "./commands/integrations";
 
-const TASKS: CompareTask[] = ["feature_addition", "refactor", "bugfix", "ai_generated_review"];
-
-function usage(): string {
-  return [
-    `codeready v${VERSION} — deterministic code quality & completeness gate`,
-    "",
-    "usage:",
-    "  codeready analyze <path> [--json] [--sarif] [--top N] [--task T]",
-    "           [--with ruff,mypy] [--without eslint] [--no-external] [--allow-local-tools]",
-    "  codeready audit <path> [--json]",
-    "  codeready hotspots <path> [--top N] [--json]",
-    `  codeready compare <before> <after> --task <${TASKS.join("|")}> [--json]`,
-    "           (<before>/<after> may be directory paths or git refs)",
-    "  codeready trend <path> [--last N]",
-    "  codeready record <path>",
-    "  codeready mcp   (start MCP server on stdio)",
-    "",
-    "config: codeready.json (or .codeready.json) discovered by walking up from <path>.",
-    "exit codes: 0 pass, 1 warning, 2 fail",
-  ].join("\n");
-}
-
-function exitFor(v: GateVerdict): number {
-  return v === "pass" ? 0 : v === "warning" ? 1 : 2;
-}
-
-function flagVal(args: string[], flag: string): string | undefined {
-  const i = args.indexOf(flag);
-  return i >= 0 ? args[i + 1] : undefined;
-}
-
-function csvFlag(args: string[], flag: string): string[] | undefined {
-  const v = flagVal(args, flag);
-  return v ? v.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
-}
-
-interface CliFlags {
-  json: boolean;
-  sarif: boolean;
-  top: number;
-  task: CompareTask | undefined;
-  opts: AnalyzeOptions;
-  last: number;
-}
-
-function parseFlags(args: string[]): CliFlags {
-  const topRaw = flagVal(args, "--top");
-  const lastRaw = flagVal(args, "--last");
-  const task = flagVal(args, "--task") as CompareTask | undefined;
-  return {
-    json: args.includes("--json"),
-    sarif: args.includes("--sarif"),
-    top: topRaw ? parseInt(topRaw, 10) || 10 : 10,
-    task,
-    last: lastRaw ? parseInt(lastRaw, 10) || 10 : 10,
-    opts: {
-      task,
-      withTools: csvFlag(args, "--with"),
-      withoutTools: csvFlag(args, "--without"),
-      skipExternal: args.includes("--no-external"),
-      // Absent flag stays undefined; CODEREADY_ALLOW_LOCAL_TOOLS=1 is the other caller-side opt-in. A tree's own codeready.json can request local binaries but never authorize them.
-      allowLocalTools: args.includes("--allow-local-tools") ? true : undefined,
-    },
-  };
-}
+const USAGE = [
+  `codeready v${VERSION} — deterministic code quality & completeness gate`,
+  "",
+  "usage:",
+  "  codeready analyze <path> [--json] [--sarif] [--top N] [--task T]",
+  "           [--with ruff,mypy] [--without eslint] [--no-external] [--allow-local-tools]",
+  "  codeready audit <path> [--json]",
+  "  codeready hotspots <path> [--top N] [--json]",
+  `  codeready compare <before> <after> --task <${TASKS.join("|")}> [--json]`,
+  "           (<before>/<after> may be directory paths or git refs)",
+  "  codeready audit|analyze <path> --changed|--staged   (diff-scoped: only changed or staged files)",
+  "  codeready audit|analyze <path> --baseline [file]    (ratchet: only new or worsened debt blocks)",
+  "  codeready baseline <path> [--output file] [--force]  (record existing debt)",
+  "  codeready init [path] [--claude] [--codex] [--cursor] [--pre-commit] [--ci] [--all] [--dry-run] [--command CMD]",
+  "  codeready hook <claude|codex|cursor|pre-commit> [path]  (called by agent hooks, not by hand)",
+  "  codeready trend <path> [--last N]",
+  "  codeready record <path>",
+  "  codeready mcp   (start MCP server on stdio)",
+  "",
+  "config: codeready.json (or .codeready.json) discovered by walking up from <path>.",
+  "exit codes: 0 pass, 1 warning, 2 fail",
+].join("\n");
 
 function printTrendPoints(points: ReturnType<typeof readTrends>): void {
   if (!points.length) {
@@ -93,10 +52,7 @@ function printTrendPoints(points: ReturnType<typeof readTrends>): void {
 }
 
 function runTrendCmd(target: string | undefined, flags: CliFlags): number {
-  if (!target) {
-    console.error("missing <path>");
-    return 2;
-  }
+  if (isMissingPath(target)) return 2;
   const points = readTrends(target, flags.last);
   if (flags.json) console.log(JSON.stringify(points, null, 2));
   else printTrendPoints(points);
@@ -104,10 +60,7 @@ function runTrendCmd(target: string | undefined, flags: CliFlags): number {
 }
 
 async function runRecordCmd(target: string | undefined): Promise<number> {
-  if (!target) {
-    console.error("missing <path>");
-    return 2;
-  }
+  if (isMissingPath(target)) return 2;
   const result = await analyzeRoot(target, {});
   const point = recordTrend(result.root, result, await getHeadCommit(result.root));
   console.log(
@@ -115,43 +68,6 @@ async function runRecordCmd(target: string | undefined): Promise<number> {
       `avgCog=${point.avgCognitive} dup=${point.duplicationRate}% findings=${point.findings}`
   );
   return 0;
-}
-
-function renderAnalyzeOutput(ctx: {
-  cmd: "analyze" | "audit" | "hotspots";
-  result: AnalysisResult;
-  flags: CliFlags;
-  cfg: CodeReadyConfig;
-}): void {
-  if (ctx.flags.sarif) console.log(JSON.stringify(toSarif(ctx.result), null, 2));
-  else if (ctx.flags.json) console.log(JSON.stringify(toJsonResult(ctx.result), null, 2));
-  else if (ctx.cmd === "analyze") {
-    console.log(formatAnalyze(ctx.result, ctx.flags.top, { task: ctx.flags.task, config: ctx.cfg }));
-  } else if (ctx.cmd === "audit") console.log(formatAudit(ctx.result));
-  else console.log(formatHotspots(ctx.result, ctx.flags.top));
-}
-
-function auditGateVerdict(result: AnalysisResult): GateVerdict {
-  const fc = result.summary.findings;
-  if (fc.stub > 0 || fc.parse_error > 0 || fc.no_analyzable_files > 0) return "fail";
-  return result.summary.readiness < 90 ? "warning" : "pass";
-}
-
-async function runAnalyzeLikeCmd(
-  cmd: "analyze" | "audit" | "hotspots",
-  target: string | undefined,
-  flags: CliFlags
-): Promise<number> {
-  if (!target) {
-    console.error("missing <path>");
-    return 2;
-  }
-  const result = await analyzeRoot(target, flags.opts);
-  const cfg = loadConfig(result.root);
-  renderAnalyzeOutput({ cmd, result, flags, cfg });
-  if (flags.sarif || cmd === "analyze") return exitFor(gateForRepo(result, flags.task, cfg));
-  if (cmd !== "audit") return 0;
-  return exitFor(auditGateVerdict(result));
 }
 
 interface ResolvedTarget {
@@ -231,26 +147,45 @@ async function runCompareCmd(ctx: {
   }
 }
 
+type CommandHandler = (args: string[], flags: CliFlags) => Promise<number> | number;
+
+async function runMcpCmd(): Promise<number> {
+  await import("./mcp");
+  return 0;
+}
+
+/**
+ * Every command the CLI answers to. A map rather than an object literal,
+ * because a command named "constructor" must stay unknown instead of
+ * resolving through the prototype chain.
+ */
+const COMMANDS = new Map<string, CommandHandler>([
+  ["analyze", (args, flags) => runAnalyzeLikeCmd("analyze", args[1], flags)],
+  ["audit", (args, flags) => runAnalyzeLikeCmd("audit", args[1], flags)],
+  ["hotspots", (args, flags) => runAnalyzeLikeCmd("hotspots", args[1], flags)],
+  ["baseline", (args, flags) => runBaselineCmd(args[1], args, flags)],
+  ["compare", (args, flags) => runCompareCmd({ before: args[1], after: args[2], flags })],
+  ["trend", (args, flags) => runTrendCmd(args[1], flags)],
+  ["record", (args) => runRecordCmd(args[1])],
+  ["init", (args) => runInitCmd(args)],
+  ["hook", (args) => runHookCmd(args)],
+  ["mcp", () => runMcpCmd()],
+]);
+
 async function dispatch(cmd: string, args: string[], flags: CliFlags): Promise<number> {
-  if (cmd === "mcp") {
-    await import("./mcp");
-    return 0;
+  const handler = COMMANDS.get(cmd);
+  if (!handler) {
+    console.error(`unknown command: ${cmd}\n${USAGE}`);
+    return 2;
   }
-  if (cmd === "trend") return runTrendCmd(args[1], flags);
-  if (cmd === "record") return runRecordCmd(args[1]);
-  if (cmd === "analyze" || cmd === "audit" || cmd === "hotspots") {
-    return runAnalyzeLikeCmd(cmd, args[1], flags);
-  }
-  if (cmd === "compare") return runCompareCmd({ before: args[1], after: args[2], flags });
-  console.error(`unknown command: ${cmd}\n${usage()}`);
-  return 2;
+  return handler(args, flags);
 }
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const cmd = args[0];
   if (!cmd || cmd === "--help" || cmd === "-h") {
-    console.log(usage());
+    console.log(USAGE);
     return;
   }
   if (cmd === "--version" || cmd === "-v") {

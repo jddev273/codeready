@@ -84,7 +84,8 @@ export type FindingKind =
   | "redundant_comment"
   | "poor_name"
   | "missing_doc_comment"
-  | "unexplained_complexity";
+  | "unexplained_complexity"
+  | "complexity_regression";
 
 /** Finding severity level. */
 export type Severity = "info" | "warning" | "fail";
@@ -178,6 +179,10 @@ export interface AnalysisResult {
   clones: CloneClass[];
   summary: RepoSummary;
   externalTools?: ExternalToolRun[];
+  /** Diff scope when the run was limited to changed or staged files. */
+  scope?: { mode: "changed" | "staged" | "full"; files: number };
+  /** Baseline file applied to this run, when the ratchet was used. */
+  baseline?: string;
 }
 
 /** Three-state gate outcome mapped to CLI exit codes 0/1/2. */

@@ -1,6 +1,8 @@
 # CodeReady
 
-**Stop AI coding agents from declaring unfinished code done.**
+**Stop AI coding agents from declaring bad code done.**
+
+A deterministic gate for unfinished, stubbed, overly complex or regressing code — before the agent says it is finished.
 
 CodeReady doesn't clean up slop after the fact. It runs while you code and stops slop from being called done in the first place.
 
@@ -8,7 +10,7 @@ CodeReady doesn't clean up slop after the fact. It runs while you code and stops
 
 CodeReady is a fast, deterministic quality gate for coding agents — Codex, Claude Code, and others. It checks the tree an agent leaves behind for stubs, placeholder returns, empty exception handlers, and self-admitted TODO markers, and returns a pass/fail verdict. It makes no AI calls of its own — no API keys, no inference costs: an independent, deterministic check on the work, not another model asked to review the first one.
 
-A code-quality gate only works if it runs every time — before every “done”, not just in CI. CodeReady is a local CLI and MCP gate built to be run that often: it answers in seconds. Its own 9,129-line source analyzes in ~1 second on a modest dev box, and a full audit of this repository takes ~4 seconds. Checks that take minutes to answer tend to be run later, then rarely, then not at all.
+A code-quality gate only works if it runs every time — before every “done”, not just in CI. CodeReady is a local CLI and MCP gate built to be run that often: it answers in seconds. Its own 10,187-line source analyzes in ~1 second on a modest dev box, and a full audit of this repository takes ~4 seconds. Checks that take minutes to answer tend to be run later, then rarely, then not at all.
 
 Deterministic code quality and completeness metrics. No network, no models, no guessing: same tree in, byte-identical JSON out.
 
@@ -41,10 +43,10 @@ Sample run on CodeReady's own `src/` (`node dist/cli.js analyze ./src --no-exter
 
 ```text
 codeready analyze .../codeready/src
-gate: PASS   input: c88702d13b610121
-files: 36   loc: 9129   functions: 948
-cyclomatic: avg 2.84, max 10   cognitive: avg 2.26, max 10
-readiness: 100/100   worst file: 100/100 (cli.ts)
+gate: PASS   input: 145c5d74e98fa857
+files: 43   loc: 10187   functions: 1069
+cyclomatic: avg 2.77, max 10   cognitive: avg 2.15, max 10
+readiness: 100/100   worst file: 100/100 (baseline.ts)
 findings: redundant_comment=9
 ```
 
@@ -75,6 +77,10 @@ codeready audit <path> [--json]
 codeready hotspots <path> [--top N] [--json]
 codeready compare <before> <after> --task <task> [--json]
          (<before>/<after> accept directory paths or git refs)
+codeready audit|analyze <path> --changed|--staged   (diff-scoped)
+codeready audit|analyze <path> --baseline [file]    (ratchet)
+codeready baseline <path> [--output file] [--force]
+codeready init [path] [--claude] [--codex] [--cursor] [--pre-commit] [--ci] [--all] [--dry-run]
 codeready trend <path> [--last N]
 codeready record <path>
 codeready mcp   # stdio MCP server: analyze, audit, hotspots, compare, trend
@@ -89,6 +95,36 @@ Exit codes: `0` pass, `1` warning, `2` fail — wire it into CI or an agent loop
 | `hotspots` | Riskiest functions: cognitive × churn when git history exists, else top-N by complexity. |
 | `compare` | Did this change make things worse? Task-aware gate over directories or git refs (see below). |
 | `trend` / `record` | Metric history per commit; regressions surface as deltas. |
+| `baseline` | Record existing debt once. Runs with `--baseline` block only new or worsened findings, so a legacy repo can adopt the gate today. |
+| `init` | Wire the gate into Claude Code, Codex, Cursor, pre-commit and GitHub Actions in one command. Existing config is merged, never overwritten. |
+
+## Hooks, diff scope and the baseline ratchet
+
+`codeready init .` installs the gate where "done" actually happens. Claude
+Code and Codex Stop hooks block the turn from ending on failed findings and
+hand the agent the list. Pre-commit checks staged files. CI audits the full
+tree. Cursor's stop hook cannot block, so it sends the findings back as a
+follow-up message and is labeled advisory.
+
+Agent hooks check only the changed files, so the gate stays fast in a large
+repo:
+
+```sh
+codeready audit . --changed    # staged + unstaged + untracked
+codeready audit . --staged
+```
+
+For a repo with existing debt, record it once and ratchet from there:
+
+```sh
+codeready baseline .           # writes .codeready-baseline.json, commit it
+codeready audit . --baseline   # accepted debt passes, new debt blocks
+```
+
+Finding identity carries no line numbers, so moving code does not resurrect
+accepted findings. Complexity is ratcheted per function. Full details,
+including what blocks, what only advises, and how to remove each
+integration: [docs/integrations.md](docs/integrations.md).
 
 ## External tool orchestration
 

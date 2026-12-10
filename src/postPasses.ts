@@ -201,7 +201,7 @@ const ALL_KINDS: FindingKind[] = [
   "sql_injection", "bare_except", "high_coupling", "uncovered_complex",
   "missing_docstring", "dead_code", "god_class", "deep_hierarchy",
   "long_function", "many_params", "flag_argument", "commented_out_code",
-  "redundant_comment", "poor_name", "missing_doc_comment", "unexplained_complexity",
+  "redundant_comment", "poor_name", "missing_doc_comment", "unexplained_complexity", "complexity_regression",
 ];
 
 function countFindings(files: FileResult[]): Record<FindingKind, number> {
