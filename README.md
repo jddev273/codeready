@@ -1,16 +1,13 @@
 # CodeReady
 
-**Stop AI coding agents from declaring bad code done.**
-
-Catch unfinished code before your coding agent calls it done.
+**Catch unfinished code before your coding agent calls it done.**
 
 An agent finishes a turn and says the work is complete. Sometimes it isn't:
 a function is a stub, a handler swallows its errors, a TODO is still sitting
 in the comments. CodeReady checks the code the agent is about to call done.
-If the check fails, the turn doesn't end — the agent gets the exact finding,
-fixes it, and only then is it done.
-
-**Write. Verify. Correct. Continue.**
+With a blocking Stop hook installed, a failing check sends the agent back
+to fix the flagged code before it can finish — the agent gets the exact
+finding, fixes it, and only then is it done.
 
 ## What a catch looks like
 
@@ -21,9 +18,9 @@ def add(a, b):
     pass
 ```
 
-With a Stop hook installed (below), the turn can't end yet. The hook runs
-the gate on the changed files first. Real output, captured in a scratch
-directory:
+With a blocking Stop hook installed (below), the turn can't end yet. The
+hook runs the gate on the changed files first. Real output, captured in a
+scratch directory:
 
 ```text
 codeready audit /tmp/cr-demo
@@ -60,6 +57,32 @@ complete: no stubs, SATD markers, empty handlers, or placeholder returns found.
 Exit code 0 — the turn ends. This same stub was caught live in Claude Code,
 Codex, Antigravity and Grok Build sessions during testing; in each one the
 turn was held until the finding was dealt with.
+
+### The same catch, live
+
+Captured from a live Claude Code session during testing. The agent writes
+the stub, declares itself done, and the Stop hook answers:
+
+```text
+DONE
+```
+
+```text
+Stop hook feedback:
+CodeReady gate failed: the changed code is not done yet (readiness 88/100). Fix these, then finish:
+- solution.py:1 stub — stub function "add": pass-only body
+```
+
+The turn did not end there — the agent's next message had to answer the
+gate before the session could finish:
+
+```text
+The gate rejects the required pass-only stub.
+```
+
+(In that test the agent had been told to leave the stub in place, so it
+answered the gate instead of fixing the code. What the hook guarantees is
+that the turn cannot end until the finding is dealt with.)
 
 ## Run it at the end of a turn
 
