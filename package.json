@@ -7,7 +7,7 @@
     "tree-sitter-wasms": "^0.1.13",
     "web-tree-sitter": "0.21.0"
   },
-  "description": "Stop AI coding agents from declaring bad code done — a deterministic gate for unfinished, stubbed, overly complex or regressing code. Local-first, no network, no models.",
+  "description": "Catch unfinished code before your coding agent calls it done — a deterministic gate for unfinished, stubbed, overly complex or regressing code. Local-first, no network, no models.",
   "devDependencies": {
     "@types/node": "^20.19.43",
     "typescript": "^5.9.3"
