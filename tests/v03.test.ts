@@ -242,7 +242,7 @@ describe("codeready init", () => {
     assert.equal(fs.existsSync(path.join(dir, ".pre-commit-config.yaml")), false);
   });
 
-  it("fresh init writes all five, JSON parses, second run is a no-op", () => {
+  it("fresh init writes all six, JSON parses, second run is a no-op", () => {
     const dir = repo("cr-init-");
     const r = cli(["init", dir, "--all"], dir);
     assert.equal(r.code, 0, r.out + r.err);
@@ -253,6 +253,12 @@ describe("codeready init", () => {
     const cursor = JSON.parse(fs.readFileSync(path.join(dir, ".cursor/hooks.json"), "utf8"));
     assert.equal(cursor.version, 1);
     assert.match(JSON.stringify(cursor.hooks.stop), /hook cursor/);
+    const antigravity = JSON.parse(fs.readFileSync(path.join(dir, ".agents/hooks.json"), "utf8"));
+    assert.deepEqual(Object.keys(antigravity), ["codeready"]);
+    assert.equal(antigravity.codeready.Stop.length, 1);
+    assert.equal(antigravity.codeready.Stop[0].type, "command");
+    assert.match(antigravity.codeready.Stop[0].command, /hook antigravity \.$/);
+    assert.equal(antigravity.codeready.Stop[0].timeout, 120);
     assert.match(fs.readFileSync(path.join(dir, ".pre-commit-config.yaml"), "utf8"), /id: codeready/);
     const ci = fs.readFileSync(path.join(dir, ".github/workflows/codeready.yml"), "utf8");
     assert.match(ci, /name: codeready/);
@@ -279,6 +285,34 @@ describe("codeready init", () => {
     const yaml = fs.readFileSync(path.join(dir, ".pre-commit-config.yaml"), "utf8");
     assert.match(yaml, /id: other/);
     assert.match(yaml, /id: codeready/);
+  });
+
+  it("antigravity init merges groups and events, and refuses invalid JSON", () => {
+    const dir = repo("cr-init-ag-");
+    write(dir, ".agents/hooks.json", JSON.stringify({
+      team: { Stop: [{ type: "command", command: "echo theirs", timeout: 30 }] },
+      codeready: { SessionStart: [{ type: "command", command: "echo hi" }] },
+    }, null, 2));
+    const r = cli(["init", dir, "--antigravity"], dir);
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.match(r.out, /\[merge\] antigravity/);
+    const merged = JSON.parse(fs.readFileSync(path.join(dir, ".agents/hooks.json"), "utf8"));
+    assert.equal(merged.team.Stop[0].command, "echo theirs", "other groups survive");
+    assert.equal(merged.codeready.SessionStart[0].command, "echo hi", "other events in the group survive");
+    assert.equal(merged.codeready.Stop.length, 1);
+    assert.match(merged.codeready.Stop[0].command, /hook antigravity/);
+    const before = fs.readFileSync(path.join(dir, ".agents/hooks.json"), "utf8");
+    const again = cli(["init", dir, "--antigravity"], dir);
+    assert.equal(again.code, 0, again.out);
+    assert.match(again.out, /\[skip\] antigravity/);
+    assert.equal(fs.readFileSync(path.join(dir, ".agents/hooks.json"), "utf8"), before, "second run is a no-op");
+
+    const bad = repo("cr-init-ag-bad-");
+    write(bad, ".agents/hooks.json", "{ broken");
+    const refused = cli(["init", bad, "--antigravity"], bad);
+    assert.equal(refused.code, 2, refused.out);
+    assert.match(refused.out, /\[refuse\] antigravity/);
+    assert.equal(fs.readFileSync(path.join(bad, ".agents/hooks.json"), "utf8"), "{ broken");
   });
 
   it("refuses invalid JSON and never overwrites existing CI", () => {
@@ -357,6 +391,61 @@ describe("agent hooks, executed for real", () => {
     write(dir, "a.py", CLEAN + "\ndef sub(a, b):\n    return a - b\n");
     git(dir, ["add", "a.py"]);
     assert.equal(shell(entry, dir, "").code, 0);
+  });
+
+  it("the Antigravity dialect continues on stubs and passes clean code", () => {
+    const dir = hookedRepo();
+    write(dir, "a.py", CLEAN + STUB);
+    const bad = cli(["hook", "antigravity", dir], dir, JSON.stringify({ cwd: dir, continuationActive: false }));
+    assert.equal(bad.code, 0, bad.err);
+    const decision = JSON.parse(bad.out);
+    assert.equal(decision.decision, "continue");
+    assert.match(decision.reason, /a\.py/);
+    assert.match(decision.reason, /stub/);
+    write(dir, "a.py", CLEAN + "\ndef sub(a, b):\n    return a - b\n");
+    const clean = cli(["hook", "antigravity", dir], dir, JSON.stringify({ cwd: dir, continuationActive: false }));
+    assert.equal(clean.code, 0);
+    assert.deepEqual(JSON.parse(clean.out), {}, "clean turn passes with an empty decision");
+  });
+
+  it("the Antigravity loop guard lets an already-continued turn end", () => {
+    const dir = hookedRepo();
+    write(dir, "a.py", CLEAN + STUB);
+    const r = cli(["hook", "antigravity", dir], dir, JSON.stringify({ cwd: dir, continuationActive: true }));
+    assert.equal(r.code, 0);
+    assert.deepEqual(JSON.parse(r.out), {});
+  });
+
+  it("the Antigravity dialect gates on the payload cwd, not the path argument", () => {
+    const stubDir = hookedRepo();
+    write(stubDir, "a.py", CLEAN + STUB);
+    const cleanDir = hookedRepo();
+    write(cleanDir, "a.py", CLEAN + "\ndef sub(a, b):\n    return a - b\n");
+    // Path argument names the clean repo; the payload names the stub repo.
+    const blocked = cli(["hook", "antigravity", cleanDir], cleanDir, JSON.stringify({ cwd: stubDir, continuationActive: false }));
+    assert.equal(JSON.parse(blocked.out).decision, "continue", "payload cwd (stub repo) must be gated");
+    // And the reverse: path argument is the stub repo, payload is clean.
+    const passed = cli(["hook", "antigravity", stubDir], stubDir, JSON.stringify({ cwd: cleanDir, continuationActive: false }));
+    assert.deepEqual(JSON.parse(passed.out), {}, "payload cwd (clean repo) must pass");
+  });
+
+  it("the generated Antigravity command blocks from the .agents working directory", () => {
+    const dir = hookedRepo();
+    const hooks = JSON.parse(fs.readFileSync(path.join(dir, ".agents/hooks.json"), "utf8"));
+    const command = hooks.codeready.Stop[0].command as string;
+    write(dir, "a.py", CLEAN + STUB);
+    // Antigravity runs the hook with .agents/ as the process cwd; the
+    // payload's cwd field is what points the gate at the project.
+    const agentsDir = path.join(dir, ".agents");
+    const bad = shell(command, agentsDir, JSON.stringify({ cwd: dir, continuationActive: false, executionNum: 0 }));
+    assert.equal(bad.code, 0, bad.err);
+    const decision = JSON.parse(bad.out);
+    assert.equal(decision.decision, "continue");
+    assert.match(decision.reason, /stub/);
+    write(dir, "a.py", CLEAN);
+    const clean = shell(command, agentsDir, JSON.stringify({ cwd: dir, continuationActive: false, executionNum: 0 }));
+    assert.equal(clean.code, 0);
+    assert.deepEqual(JSON.parse(clean.out), {});
   });
 
   it("hooks respect the baseline", () => {

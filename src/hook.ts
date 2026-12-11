@@ -1,5 +1,6 @@
 // Agent hook entry point: one gate, spoken in each platform's hook dialect.
-// Claude Code and Codex Stop hooks can block the turn from ending; Cursor's
+// Claude Code and Codex Stop hooks can block the turn from ending; Antigravity's
+// Stop hook answers with a continue decision that re-enters the loop; Cursor's
 // stop hook can only send a follow-up message, so it is labeled advisory.
 import * as fs from "fs";
 import * as path from "path";
@@ -10,7 +11,7 @@ import { gateForRepo } from "./output";
 import { AnalysisResult, Finding } from "./model";
 
 /** Platforms `codeready hook` can answer for. */
-export type HookPlatform = "claude" | "codex" | "cursor" | "pre-commit";
+export type HookPlatform = "claude" | "codex" | "cursor" | "antigravity" | "pre-commit";
 
 /** What a hook run should print and exit with. */
 export interface HookOutcome {
@@ -92,9 +93,10 @@ function failed(result: AnalysisResult, findings: Finding[]): boolean {
 }
 
 function passOutcome(platform: HookPlatform): HookOutcome {
-  // Codex Stop expects JSON on stdout; Cursor reads JSON too. Claude Code
-  // and pre-commit are happiest with silence.
-  const stdout = platform === "codex" || platform === "cursor" ? "{}\n" : "";
+  // Codex Stop expects JSON on stdout; Cursor and Antigravity read JSON too.
+  // Claude Code and pre-commit are happiest with silence.
+  const stdout =
+    platform === "codex" || platform === "cursor" || platform === "antigravity" ? "{}\n" : "";
   return { code: 0, stdout, stderr: "" };
 }
 
@@ -102,6 +104,11 @@ function failOutcome(platform: HookPlatform, reason: string): HookOutcome {
   if (platform === "pre-commit") return { code: 1, stdout: "", stderr: `${reason}\n` };
   if (platform === "cursor") {
     return { code: 0, stdout: `${JSON.stringify({ followup_message: reason })}\n`, stderr: "" };
+  }
+  if (platform === "antigravity") {
+    // Antigravity's Stop contract: "continue" prevents the agent from
+    // stopping and re-enters the loop with the reason as a system message.
+    return { code: 0, stdout: `${JSON.stringify({ decision: "continue", reason })}\n`, stderr: "" };
   }
   // Claude Code and Codex: JSON block decision on stdout, exit 0. This is
   // the documented shape for test-style Stop hooks on both platforms.
@@ -113,8 +120,19 @@ export async function runHook(platform: HookPlatform, root: string): Promise<Hoo
   const payload = platform === "pre-commit" ? {} : readStdinJson();
   // Loop guard: if this turn already continued because a Stop hook blocked
   // it, do not block again. The agent had its chance to fix the findings.
+  // Antigravity names the same flag continuationActive.
   if (payload.stop_hook_active === true) return passOutcome(platform);
-  const result = await gateResult(platform, root);
+  if (platform === "antigravity" && payload.continuationActive === true) {
+    return passOutcome(platform);
+  }
+  // Antigravity runs the hook with the .agents/ folder as the process cwd,
+  // not the project root; the payload's cwd field names the project, and it
+  // wins over the path argument whenever it is present.
+  const gateRoot =
+    platform === "antigravity" && typeof payload.cwd === "string" && payload.cwd !== ""
+      ? payload.cwd
+      : root;
+  const result = await gateResult(platform, gateRoot);
   if (!result) return passOutcome(platform);
   const findings = blockingFindings(result);
   if (!failed(result, findings)) return passOutcome(platform);

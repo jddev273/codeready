@@ -80,7 +80,7 @@ codeready compare <before> <after> --task <task> [--json]
 codeready audit|analyze <path> --changed|--staged   (diff-scoped)
 codeready audit|analyze <path> --baseline [file]    (ratchet)
 codeready baseline <path> [--output file] [--force]
-codeready init [path] [--claude] [--codex] [--cursor] [--pre-commit] [--ci] [--all] [--dry-run]
+codeready init [path] [--claude] [--codex] [--cursor] [--antigravity] [--pre-commit] [--ci] [--all] [--dry-run]
 codeready trend <path> [--last N]
 codeready record <path>
 codeready mcp   # stdio MCP server: analyze, audit, hotspots, compare, trend
@@ -96,13 +96,15 @@ Exit codes: `0` pass, `1` warning, `2` fail — wire it into CI or an agent loop
 | `compare` | Did this change make things worse? Task-aware gate over directories or git refs (see below). |
 | `trend` / `record` | Metric history per commit; regressions surface as deltas. |
 | `baseline` | Record existing debt once. Runs with `--baseline` block only new or worsened findings, so a legacy repo can adopt the gate today. |
-| `init` | Wire the gate into Claude Code, Codex, Cursor, pre-commit and GitHub Actions in one command. Existing config is merged, never overwritten. |
+| `init` | Wire the gate into Claude Code, Codex, Cursor, Antigravity, pre-commit and GitHub Actions in one command. Existing config is merged, never overwritten. |
 
 ## Hooks, diff scope and the baseline ratchet
 
 `codeready init .` installs the gate where "done" actually happens. Claude
 Code and Codex Stop hooks block the turn from ending on failed findings and
-hand the agent the list. Pre-commit checks staged files. CI audits the full
+hand the agent the list. Antigravity's Stop hook answers with a continue
+decision carrying the same list, so the agent re-enters the loop instead of
+ending the turn. Pre-commit checks staged files. CI audits the full
 tree. Cursor's stop hook cannot block, so it sends the findings back as a
 follow-up message and is labeled advisory.
 

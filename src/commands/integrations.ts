@@ -4,8 +4,8 @@ import { formatInit, formatInitDryRun, Integration, runInit } from "../init";
 import { HookPlatform, runHook } from "../hook";
 import { flagVal } from "./args";
 
-const INTEGRATIONS: Integration[] = ["claude", "codex", "cursor", "pre-commit", "ci"];
-const HOOK_PLATFORMS: HookPlatform[] = ["claude", "codex", "cursor", "pre-commit"];
+const INTEGRATIONS: Integration[] = ["claude", "codex", "cursor", "antigravity", "pre-commit", "ci"];
+const HOOK_PLATFORMS: HookPlatform[] = ["claude", "codex", "cursor", "antigravity", "pre-commit"];
 
 function pickedIntegrations(args: string[]): Integration[] {
   const picked = INTEGRATIONS.filter((n) => args.includes(`--${n}`));
@@ -31,7 +31,7 @@ export function runInitCmd(args: string[]): number {
 export async function runHookCmd(args: string[]): Promise<number> {
   const platform = HOOK_PLATFORMS.find((p) => p === args[1]);
   if (!platform) {
-    console.error("usage: codeready hook <claude|codex|cursor|pre-commit> [path]");
+    console.error("usage: codeready hook <claude|codex|cursor|antigravity|pre-commit> [path]");
     return 2;
   }
   const outcome = await runHook(platform, args[2] ?? ".");

@@ -4,7 +4,7 @@ import * as fs from "fs";
 import * as path from "path";
 
 /** Integrations init can write. */
-export type Integration = "claude" | "codex" | "cursor" | "pre-commit" | "ci";
+export type Integration = "claude" | "codex" | "cursor" | "antigravity" | "pre-commit" | "ci";
 
 /** One planned or performed init action. */
 export interface InitAction {
@@ -124,6 +124,42 @@ function stopAgentAction(integration: "claude" | "codex", root: string, command:
   });
 }
 
+/**
+ * Antigravity keeps hooks in .agents/hooks.json, shaped differently from the
+ * Stop agents above: a top-level map of named groups to event to a direct
+ * handler list (no "hooks" table, no matcher wrapper on Stop). CodeReady
+ * owns the "codeready" group; other groups and other events in that group
+ * are the user's and survive untouched.
+ */
+function antigravityAction(root: string, command: string): InitAction {
+  const integration: Integration = "antigravity";
+  const file = path.join(root, ".agents", "hooks.json");
+  const existing = readJson(file);
+  if (existing.error) {
+    return { integration, file, action: "refuse", detail: `${existing.error}; fix it or remove it, then rerun init` };
+  }
+  const data: Json = existing.data ?? {};
+  const group: Json =
+    typeof data.codeready === "object" && data.codeready !== null && !Array.isArray(data.codeready)
+      ? data.codeready
+      : {};
+  const handlers: unknown[] = Array.isArray(group.Stop) ? group.Stop : [];
+  if (hookPresent(handlers, "hook antigravity")) {
+    return { integration, file, action: "skip", detail: "CodeReady hook already present" };
+  }
+  const entry: Json = { type: "command", command: `${command} hook antigravity .`, timeout: 120 };
+  data.codeready = { ...group, Stop: [...handlers, entry] };
+  return {
+    integration,
+    file,
+    action: existing.data ? "merge" : "write",
+    detail: existing.data
+      ? "added CodeReady Stop hook, kept existing config"
+      : "created with CodeReady Stop hook",
+    content: `${JSON.stringify(data, null, 2)}\n`,
+  };
+}
+
 function cursorAction(root: string, command: string): InitAction {
   return mergeJsonHook({
     integration: "cursor",
@@ -239,6 +275,7 @@ const BUILDERS: Record<Integration, (root: string, command: string) => InitActio
   claude: (root, command) => stopAgentAction("claude", root, command),
   codex: (root, command) => stopAgentAction("codex", root, command),
   cursor: cursorAction,
+  antigravity: antigravityAction,
   "pre-commit": preCommitAction,
   ci: ciAction,
 };
@@ -263,7 +300,7 @@ export function runInit(root: string, opts: InitOptions): InitAction[] {
 
 const INIT_NOTES = [
   "",
-  "Blocking: Claude Code and Codex Stop hooks, pre-commit, CI.",
+  "Blocking: Claude Code, Codex and Antigravity Stop hooks, pre-commit, CI.",
   "Advisory: Cursor (its stop hook can only send a follow-up message).",
   "Codex project hooks must be reviewed and trusted once via /hooks.",
   "Details and removal steps: docs/integrations.md in the CodeReady repo.",
