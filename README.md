@@ -246,10 +246,11 @@ moves it. Reports therefore print the worst file's readiness next to the
 headline number, and the JSON and MCP verdicts carry `minReadiness` and
 `minReadinessFile` alongside it.
 
-## Clean Code checks (Uncle Bob, evidence tier `[lore]`)
+## Clean Code checks (evidence tier `[lore]`)
 
-Rule-of-thumb heuristics, honestly scoped to what static analysis can detect —
-no guessing at intent:
+Rule-of-thumb heuristics in the tradition of Robert C. Martin's *Clean Code*
+(2008), honestly scoped to what static analysis can detect — no guessing at
+intent:
 
 - **long_function** — warn > 20 LOC, high-line > 40 (`[lore]` findings warn
   on the default gate rather than hard-failing builds).

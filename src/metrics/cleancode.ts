@@ -1,4 +1,5 @@
-// Clean-code ("Uncle Bob") metrics: function size, parameter lists,
+// Clean-code metrics (after Robert C. Martin's "Clean Code"): function
+// size, parameter lists,
 // flag arguments, commented-out code, redundant comments, poor names,
 // missing doc comments, unexplained complexity.
 //
@@ -24,10 +25,10 @@ import {
 import { parseSource } from "../parsers";
 import { isTestFile } from "../smells";
 
-/** Uncle Bob: functions should be small, then smaller. */
+/** Functions should be small, then smaller. */
 const LONG_WARN = 20;
 const LONG_FAIL = 40;
-/** Uncle Bob: three params max — more means a parameter object is missing. */
+/** Three params max — more means a parameter object is missing. */
 const MANY_PARAMS = 3;
 /** Redundant-comment overlap threshold (comment words found in the code). */
 const REDUNDANT_OVERLAP = 0.5;
@@ -77,7 +78,7 @@ interface CheckCtx {
 
 /**
  * Run the clean-code check set over one parsed file. Findings are
- * evidence tier "lore" throughout: Uncle Bob's rules are industry wisdom,
+ * evidence tier "lore" throughout: these rules are industry wisdom,
  * not replicated science — enforced here because they keep agent-written
  * code maintainable, not because a study blessed the thresholds.
  */
