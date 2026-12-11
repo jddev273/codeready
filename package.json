@@ -23,7 +23,7 @@
     "cli"
   ],
   "license": "MIT",
-  "name": "codeready",
+  "name": "@jddev273/codeready",
   "scripts": {
     "build": "tsc",
     "build-tests": "tsc -p tsconfig.tests.json",
