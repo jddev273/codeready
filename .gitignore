@@ -4,6 +4,7 @@ node_modules/
 venv/
 env/
 dist/
+dist-tests/
 build/
 out/
 .next/
