@@ -38,7 +38,8 @@
   "bugs": {
     "url": "https://github.com/jddev273/codeready/issues"
   },
-  "homepage": "https://github.com/jddev273/codeready#readme",
+  "homepage": "https://johanndowa.com/codeready/",
+  "mcpName": "io.github.jddev273/codeready",
   "files": [
     "dist",
     "examples",
