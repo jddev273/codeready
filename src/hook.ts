@@ -70,11 +70,28 @@ function complexityFindings(result: AnalysisResult): Finding[] {
     }));
 }
 
-/** The findings a block reason lists: blocking ones, else all non-info, else the complexity failures. */
+/**
+ * The findings a block reason lists: the blocking ones (or every non-info
+ * finding when none block), plus the raw-complexity failures. A function
+ * past the complexity fail limits fails the gate without emitting a finding
+ * of its own, so without the merge the reason could list only an unrelated
+ * warning and never name the function that actually failed. Under a
+ * baseline, complexity already speaks through complexity_regression
+ * findings and accepted complexity must stay silent, so no merge there.
+ */
 function shownFindings(result: AnalysisResult, findings: Finding[]): Finding[] {
-  if (findings.length) return findings;
   const visible = result.files.flatMap((f) => f.findings).filter((f) => f.severity !== "info");
-  return visible.length ? visible : complexityFindings(result);
+  const shown = findings.length ? [...findings] : visible;
+  if (result.baseline) return shown;
+  for (const cf of complexityFindings(result)) {
+    const already = shown.some(
+      (f) =>
+        f.kind === "complexity_regression" &&
+        (f.functionId === cf.functionId || (f.file === cf.file && f.line === cf.line))
+    );
+    if (!already) shown.push(cf);
+  }
+  return shown;
 }
 
 function reasonText(result: AnalysisResult, findings: Finding[]): string {

@@ -383,6 +383,27 @@ describe("agent hooks, executed for real", () => {
     assert.match(decision.reason, /"pick" is too complex/);
   });
 
+  it("a complexity block still names the function when an unrelated warning is present", () => {
+    const dir = hookedRepo();
+    // Same raw-complexity failure as above, plus an unrelated lore warning
+    // (many_params on a trivial function). The warning is visible but did
+    // not fail the gate; the block reason must still name the too-complex
+    // function that did.
+    const chain = Array.from({ length: 15 }, (_, i) => `${i} if x == ${i}`).join(" else ");
+    write(
+      dir,
+      "pick.py",
+      `# Lookup expressed as a chain; the mapping ships as code.\ndef pick(x):\n    return ${chain} else 15\n\ndef wide(a, b, c, d, e):\n    return a\n`
+    );
+    const r = cli(["hook", "claude", dir], dir, JSON.stringify({ stop_hook_active: false }));
+    assert.equal(r.code, 0, r.err);
+    const decision = JSON.parse(r.out);
+    assert.equal(decision.decision, "block");
+    assert.match(decision.reason, /many_params/);
+    assert.match(decision.reason, /complexity_regression/);
+    assert.match(decision.reason, /"pick" is too complex/);
+  });
+
   it("Codex gets a JSON block decision and Cursor gets a follow-up message", () => {
     const dir = hookedRepo();
     write(dir, "a.py", CLEAN + STUB);
