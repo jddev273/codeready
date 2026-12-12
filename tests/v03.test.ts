@@ -97,6 +97,45 @@ describe("diff-scoped runs (--changed / --staged)", () => {
     assert.match(r.out, /scope: staged files \(1 supported file\)/);
   });
 
+  it("--staged judges the staged bytes, not the working tree (stub staged, fix unstaged)", () => {
+    const dir = repo();
+    write(dir, "a.py", CLEAN);
+    commitAll(dir);
+    write(dir, "a.py", CLEAN + STUB);
+    git(dir, ["add", "a.py"]);
+    // The fix exists only on disk; the index still holds the stub, and the
+    // index is what a commit would carry, so the staged check must fail.
+    write(dir, "a.py", CLEAN + "\ndef sub(a, b):\n    return a - b\n");
+    const r = audit(dir, ["--staged"]);
+    assert.equal(r.code, 2, r.out);
+    assert.match(r.out, /scope: staged files \(1 supported file\)/);
+    assert.match(r.out, /stub/);
+  });
+
+  it("--staged passes when the staged version is clean and only the working tree is dirty", () => {
+    const dir = repo();
+    write(dir, "a.py", CLEAN);
+    commitAll(dir);
+    write(dir, "a.py", CLEAN + "\ndef sub(a, b):\n    return a - b\n");
+    git(dir, ["add", "a.py"]);
+    write(dir, "a.py", CLEAN + STUB);
+    const r = audit(dir, ["--staged"]);
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.match(r.out, /scope: staged files \(1 supported file\)/);
+  });
+
+  it("--changed still reads the working tree, not the index", () => {
+    const dir = repo();
+    write(dir, "a.py", CLEAN);
+    commitAll(dir);
+    write(dir, "a.py", CLEAN + STUB);
+    git(dir, ["add", "a.py"]);
+    write(dir, "a.py", CLEAN + "\ndef sub(a, b):\n    return a - b\n");
+    // Same tree state as the staged-bytes test above: --changed follows
+    // the working tree, so the unstaged fix is what counts there.
+    assert.equal(audit(dir, ["--changed"]).code, 0);
+  });
+
   it("untracked supported files count, unsupported files do not", () => {
     const dir = repo();
     write(dir, "a.py", CLEAN);

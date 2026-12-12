@@ -13,6 +13,12 @@ export interface DiffSelection {
   repoRoot: string;
   /** Absolute paths of existing, supported source files inside the target. */
   files: string[];
+  /**
+   * Exact staged bytes per file, staged mode only (keyed by absolute
+   * path). The index is the content source there: what is staged is what
+   * gets analyzed, whatever the working tree holds.
+   */
+  contents?: Map<string, Buffer>;
 }
 
 function git(cwd: string, args: string[]): string {
@@ -117,6 +123,55 @@ function isVendor(filePath: string): boolean {
   return base.endsWith(".min.js") || base.endsWith(".bundle.js") || base.endsWith(".min.css");
 }
 
+/** Object id for every path in the index: repo-relative path -> blob id. */
+function indexBlobIds(repoRoot: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const entry of git(repoRoot, ["ls-files", "--stage", "-z"]).split("\0")) {
+    const tab = entry.indexOf("\t");
+    if (tab < 0) continue;
+    const meta = entry.slice(0, tab).split(" ");
+    // Stage 0 is the merged entry; higher stages exist only mid-conflict,
+    // where the index holds no single version to judge.
+    if (meta[2] !== "0") continue;
+    out.set(entry.slice(tab + 1), meta[1]);
+  }
+  return out;
+}
+
+/** Exact bytes of one index blob, or null when it cannot be read. */
+function readBlob(repoRoot: string, id: string): Buffer | null {
+  try {
+    return execFileSync("git", ["-C", repoRoot, "cat-file", "blob", id], {
+      timeout: 60_000,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Staged selection: the paths come from the index diff and the bytes from
+ * the index blobs, so a file staged and then edited (or even deleted) in
+ * the working tree is still judged on what would actually be committed.
+ */
+function stagedSelection(repoRoot: string, rels: string[]): DiffSelection {
+  const blobs = indexBlobIds(repoRoot);
+  const files: string[] = [];
+  const contents = new Map<string, Buffer>();
+  for (const rel of rels) {
+    const abs = path.join(repoRoot, rel);
+    if (!languageForFile(abs) || isVendor(abs)) continue;
+    const id = blobs.get(rel);
+    const bytes = id ? readBlob(repoRoot, id) : null;
+    if (!bytes) continue;
+    files.push(abs);
+    contents.set(abs, bytes);
+  }
+  files.sort();
+  return { mode: "staged", repoRoot, files, contents };
+}
+
 /**
  * Select existing supported source files for a diff scope.
  * Throws a plain-language error when the target is not in a git repository.
@@ -130,10 +185,12 @@ export function selectDiffFiles(root: string, mode: DiffMode): DiffSelection {
         `Run without --${mode} for a full-tree check.`
     );
   }
-  const rels = diffPaths(repoRoot, mode);
-  const files = [...new Set(rels)]
+  const rels = [...new Set(diffPaths(repoRoot, mode))].filter((rel) =>
+    isInside(absRoot, path.join(repoRoot, rel))
+  );
+  if (mode === "staged") return stagedSelection(repoRoot, rels);
+  const files = rels
     .map((rel) => path.join(repoRoot, rel))
-    .filter((abs) => isInside(absRoot, abs))
     .filter((abs) => fs.existsSync(abs) && fs.statSync(abs).isFile())
     .filter((abs) => languageForFile(abs) && !isVendor(abs))
     .sort();

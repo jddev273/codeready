@@ -86,6 +86,12 @@ export interface AnalyzeOptions {
   skipCoverage?: boolean;
   /** Absolute paths to analyze instead of discovering files under the root (diff-scoped runs). */
   onlyFiles?: string[];
+  /**
+   * Exact contents for specific files, keyed by absolute path. Staged
+   * diff runs supply the git index blobs so the staged version is what
+   * gets analyzed; any file not in the map is read from disk as usual.
+   */
+  fileContents?: Map<string, Buffer>;
   /** Permit an empty file set (a clean diff) instead of emitting no_analyzable_files. */
   allowEmpty?: boolean;
 }
@@ -158,20 +164,27 @@ function parseErrorFinding(rel: string, tree: SyntaxTree): Finding {
   };
 }
 
+/** Parse one file's exact bytes into the source and tree the passes consume. */
+async function parseContent(absPath: string, content: Buffer) {
+  const source = content.toString("utf8");
+  const language = languageForFile(absPath)!;
+  const variant = absPath.toLowerCase().endsWith(".tsx") ? "tsx" : undefined;
+  const tree = await parseSource(language, source, variant);
+  return { source, language, tree };
+}
+
 async function analyzeBatchFile(params: {
   absPath: string;
   absRoot: string;
   rel: string;
   securityMode: ToolMode;
   hash: crypto.Hash;
+  fileContents?: Map<string, Buffer>;
 }) {
-  const content = fs.readFileSync(params.absPath);
+  const content = params.fileContents?.get(params.absPath) ?? fs.readFileSync(params.absPath);
   params.hash.update(params.rel);
   params.hash.update(content);
-  const source = content.toString("utf8");
-  const language = languageForFile(params.absPath)!;
-  const variant = params.absPath.toLowerCase().endsWith(".tsx") ? "tsx" : undefined;
-  const tree = await parseSource(language, source, variant);
+  const { source, language, tree } = await parseContent(params.absPath, content);
   const { absPath, absRoot: root, securityMode } = params;
   const { result, adapter } = await analyzeFileTree({ absPath, root, source, tree, securityMode });
   applyClassPass({ language, tree, result });
@@ -247,10 +260,12 @@ interface BatchRequest {
   securityMode: ToolMode;
   /** Diff-scoped runs name their files; full runs discover them. */
   onlyFiles?: string[];
+  /** Content overrides for named files (staged runs read the git index). */
+  fileContents?: Map<string, Buffer>;
 }
 
 async function parseAndAnalyzeBatch(request: BatchRequest): Promise<ParsedBatch> {
-  const { absRoot, config, securityMode, onlyFiles } = request;
+  const { absRoot, config, securityMode, onlyFiles, fileContents } = request;
   const hash = crypto.createHash("sha256");
   const state = {
     results: [] as FileResult[],
@@ -260,7 +275,7 @@ async function parseAndAnalyzeBatch(request: BatchRequest): Promise<ParsedBatch>
   let totalLoc = 0;
   for (const absPath of collectSortedFiles(absRoot, config.ignore, onlyFiles)) {
     const rel = toPosixRel(absRoot, absPath);
-    const item = await analyzeBatchFile({ absPath, absRoot, rel, securityMode, hash });
+    const item = await analyzeBatchFile({ absPath, absRoot, rel, securityMode, hash, fileContents });
     totalLoc += pushBatchItem({ state, rel, item, cloneIgnore: config.cloneIgnore });
   }
   state.results.sort((a, b) => a.file.localeCompare(b.file));
@@ -293,7 +308,9 @@ export async function analyzeRoot(root: string, opts: AnalyzeOptions = {}): Prom
   const absRoot = path.resolve(root);
   const config = applyToolOverrides(loadConfig(absRoot), opts);
   const securityMode = opts.skipSecurity ? "off" : resolveMode("security", opts.task, config);
-  const batch = await parseAndAnalyzeBatch({ absRoot, config, securityMode, onlyFiles: opts.onlyFiles });
+  const batch = await parseAndAnalyzeBatch({
+    absRoot, config, securityMode, onlyFiles: opts.onlyFiles, fileContents: opts.fileContents,
+  });
   if (batch.results.length === 0 && !opts.allowEmpty) batch.results.push(noAnalyzableFilesResult());
   const byFile = new Map(batch.results.map((r) => [r.file, r]));
   const dup = applyDuplicationPass({ streams: batch.tokenStreams, totalLoc: batch.totalLoc, byFile });

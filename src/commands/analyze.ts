@@ -67,7 +67,12 @@ function diffScope(run: AnalyzeRun): ScopedOptions | null {
     return null;
   }
   return {
-    opts: { ...run.flags.opts, onlyFiles: selection.files, allowEmpty: true },
+    opts: {
+      ...run.flags.opts,
+      onlyFiles: selection.files,
+      fileContents: selection.contents,
+      allowEmpty: true,
+    },
     scope: { mode: selection.mode, files: selection.files.length },
   };
 }

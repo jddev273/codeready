@@ -114,6 +114,7 @@ async function diffGateResult(platform: HookPlatform, absRoot: string): Promise<
   if (selection.files.length === 0) return null; // clean diff: nothing to gate
   const result = await analyzeRoot(absRoot, {
     onlyFiles: selection.files,
+    fileContents: selection.contents,
     allowEmpty: true,
     skipExternal: true,
   });
