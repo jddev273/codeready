@@ -152,7 +152,7 @@ type ToolHandler = (args: any, opts: AnalyzeOptions) => Promise<unknown>;
 async function runAnalyzeTool(args: any, opts: AnalyzeOptions): Promise<unknown> {
   const r = await analyzeRoot(args.path, opts);
   const gate = gateForRepo(r, args.task);
-  const text = `${formatAnalyze(r, 10, args.task)}\n\nGATE (${args.task ?? "default"}): ${gate.toUpperCase()}`;
+  const text = `${formatAnalyze(r, 10, { task: args.task })}\n\nGATE (${args.task ?? "default"}): ${gate.toUpperCase()}`;
   return verdictResult(text, analysisVerdict(r, gate, args.task ?? "default"));
 }
 

@@ -7,6 +7,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { analyzeRoot } from "../src/engine";
+import { baselineGate } from "../src/baseline";
 import { formatAnalyze, gateForRepo, toJsonResult } from "../src/output";
 import { getFileChurn } from "../src/git/churn";
 import { toSarif } from "../src/sarif";
@@ -54,6 +55,45 @@ describe("gate and output consistency", () => {
       ruleId: "E999",
     });
     assert.equal(gateForRepo(r), "warning");
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it("baselineGate judges external findings by mode, like the unbaselined gate", () => {
+    const dir = tmpDir("cr-baseline-gate-");
+    const extFinding = (severity: string): any => ({
+      kind: "external",
+      file: "ok.js",
+      line: 1,
+      column: 0,
+      message: "[eslint fake/rule] boom",
+      severity,
+      evidence: "external",
+      source: "eslint",
+      ruleId: "fake/rule",
+    });
+    const run = (mode: string, error?: string): any => ({
+      tool: "eslint",
+      version: "9.0.0",
+      findings: 0,
+      durationMs: 1,
+      mode,
+      ...(error ? { error } : {}),
+    });
+    const fakeResult = (findings: any[], externalTools: any[]): any => ({
+      root: dir,
+      files: [{ file: "ok.js", findings, functions: [] }],
+      summary: { readiness: 100 },
+      externalTools,
+    });
+    // An advisory tool's error-severity finding warns in the plain gate;
+    // the baselined gate must not promote it to a failure.
+    const advisory = fakeResult([extFinding("fail")], [run("advisory")]);
+    assert.equal(gateForRepo(advisory), "warning");
+    assert.equal(baselineGate(advisory), "warning");
+    // A required tool's error-severity finding fails both gates.
+    assert.equal(baselineGate(fakeResult([extFinding("fail")], [run("required")])), "fail");
+    // A required tool that failed to run fails even when no finding remains.
+    assert.equal(baselineGate(fakeResult([], [run("required", "required tool not installed: eslint")])), "fail");
     fs.rmSync(dir, { recursive: true });
   });
 
@@ -162,6 +202,58 @@ describe("MCP stdio JSON-RPC server", () => {
     assert.equal(typeof sc.findings.fail, "number");
     assert.ok(replies[2].result.content[0].text.includes("GATE"));
     fs.rmSync(dir, { recursive: true });
+  });
+
+  it("analyze passes the task through to the formatted gate header", () => {
+    const dir = tmpDir("cr-mcp-task-");
+    fs.writeFileSync(path.join(dir, "ok.js"), "/** Returns one. */\nexport function ok() {\n  return 1;\n}\n");
+    fs.writeFileSync(path.join(dir, "eslint.config.js"), "export default [];\n");
+    fs.writeFileSync(
+      path.join(dir, "codeready.json"),
+      JSON.stringify({
+        tools: { eslint: { mode: "advisory" } },
+        tasks: { strict: { tools: { eslint: "required" } } },
+      })
+    );
+    // A fake eslint on PATH (the only tool the server can detect): every
+    // run reports one error-severity diagnostic. Advisory mode makes that
+    // a warning; the "strict" task makes eslint required, hence a fail.
+    const binDir = tmpDir("cr-fakebin-");
+    const script = [
+      "#!/bin/sh",
+      'for a in "$@"; do if [ "$a" = "--version" ]; then echo "9.9.9-fake"; exit 0; fi; done',
+      'last=""; for a in "$@"; do last="$a"; done',
+      'printf \'[{"filePath":"%s","messages":[{"severity":2,"message":"fake error","line":1,"column":1,"ruleId":"fake/rule"}]}]\\n\' "$last"',
+      "exit 0",
+    ].join("\n");
+    const bin = path.join(binDir, "eslint");
+    fs.writeFileSync(bin, script + "\n");
+    fs.chmodSync(bin, 0o755);
+    const call = (id: number, args: Record<string, unknown>) =>
+      JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "analyze", arguments: args } });
+    const input =
+      [
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+        call(2, { path: dir }),
+        call(3, { path: dir, task: "strict" }),
+      ].join("\n") + "\n";
+    const res = spawnSync(process.execPath, [MCP_JS], {
+      input,
+      encoding: "utf8",
+      env: { ...process.env, PATH: binDir },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const replies = res.stdout
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    const advisory = replies.find((r: any) => r.id === 2).result.content[0].text as string;
+    const strict = replies.find((r: any) => r.id === 3).result.content[0].text as string;
+    assert.match(advisory, /gate: WARNING/);
+    assert.match(strict, /gate: FAIL/, "the task must reach the header gate, not only the verdict line");
+    assert.match(strict, /GATE \(strict\): FAIL/);
+    fs.rmSync(dir, { recursive: true });
+    fs.rmSync(binDir, { recursive: true });
   });
 });
 

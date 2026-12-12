@@ -25,8 +25,8 @@ import {
   runTool,
 } from "../src/external/adapters";
 import { CodeReadyConfig, DEFAULT_TOOL_TIMEOUT_MS } from "../src/model";
-import { missingRequiredTools, runExternalTools } from "../src/external/orchestrate";
-import { detectTools, DetectedTool } from "../src/external/detect";
+import { missingRequiredTools, runExternalTools, skippedLocalNoteRuns } from "../src/external/orchestrate";
+import { detectTools, DetectedTool, localCandidatePaths } from "../src/external/detect";
 import { analyzeRoot } from "../src/engine";
 import { gateForRepo } from "../src/output";
 import { AnalysisResult, ExternalToolRun, Finding } from "../src/model";
@@ -481,6 +481,49 @@ describe("local binary trust boundary", () => {
     assert.match(f.message, /--allow-local-tools/);
     assert.equal(fs.existsSync(marker), false);
     fs.rmSync(dir, { recursive: true });
+  });
+
+  it("a required tool with a skipped local binary gets one run entry, not two", async () => {
+    const dir = tmpDir();
+    const marker = path.join(dir, "marker.txt");
+    plantFakeEslint(dir, marker);
+    const config: CodeReadyConfig = { tools: { eslint: { mode: "required" } } };
+    const { runs } = await withEmptyPathAsync(() =>
+      runExternalTools({ root: dir, files: [], task: undefined, config })
+    );
+    const eslintRuns = runs.filter((t) => t.tool === "eslint");
+    assert.equal(eslintRuns.length, 1, "the missing-required entry must not be duplicated by a note entry");
+    assert.match(eslintRuns[0].error ?? "", /not installed/);
+    assert.equal(fs.existsSync(marker), false);
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it("skippedLocalNoteRuns notes advisory tools only", () => {
+    const skipped = [{ tool: "eslint" as const, binary: "/proj/node_modules/.bin/eslint" }];
+    assert.equal(skippedLocalNoteRuns(skipped, undefined, {}).length, 1, "advisory by default: noted");
+    assert.equal(
+      skippedLocalNoteRuns(skipped, undefined, { tools: { eslint: { mode: "required" } } }).length,
+      0,
+      "required tools are reported by missingRequiredTools instead"
+    );
+    assert.equal(
+      skippedLocalNoteRuns(skipped, undefined, { tools: { eslint: { mode: "off" } } }).length,
+      0
+    );
+  });
+
+  it("localCandidatePaths probes Windows extensions for project-local binaries", () => {
+    const win = localCandidatePaths({ dir: "/proj", binDir: "Scripts", bin: "ruff", platform: "win32" });
+    assert.equal(win.length, 16, "four locations times four extensions");
+    assert.ok(win.includes(path.join("/proj", ".venv", "Scripts", "ruff.exe")));
+    assert.ok(win.includes(path.join("/proj", "node_modules", ".bin", "ruff.cmd")));
+    const posix = localCandidatePaths({ dir: "/proj", binDir: "bin", bin: "ruff", platform: "linux" });
+    assert.deepEqual(posix, [
+      path.join("/proj", ".venv", "bin", "ruff"),
+      path.join("/proj", "venv", "bin", "ruff"),
+      path.join("/proj", "node_modules", ".bin", "ruff"),
+      path.join("/proj", "vendor", "bin", "ruff"),
+    ]);
   });
 
   it("analyzeRoot leaves a planted local binary untouched by default and runs it with allowLocalTools", async () => {

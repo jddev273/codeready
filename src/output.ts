@@ -33,20 +33,24 @@ function functionGateVerdict(fn: FunctionMetrics): GateVerdict {
   return fn.cyclomatic > CC_WARN || fn.cognitive > 10 ? "warning" : "pass";
 }
 
-/** Evaluate the pass/warning/fail gate verdict for a single file. */
-export function gateForFile(f: FileResult): GateVerdict {
+/** Combine per-item verdicts into one: any fail fails fast, warnings accumulate, else pass. */
+export function combineVerdicts<T>(items: Iterable<T>, judge: (item: T) => GateVerdict): GateVerdict {
   let verdict: GateVerdict = "pass";
-  for (const fn of f.functions) {
-    const g = functionGateVerdict(fn);
+  for (const item of items) {
+    const g = judge(item);
     if (g === "fail") return "fail";
     if (g === "warning") verdict = "warning";
   }
-  for (const x of f.findings) {
-    const fv = nativeFindingVerdict(x);
-    if (fv === "fail") return "fail";
-    if (fv === "warning") verdict = "warning";
-  }
   return verdict;
+}
+
+/** Evaluate the pass/warning/fail gate verdict for a single file. */
+export function gateForFile(f: FileResult): GateVerdict {
+  const fromFunctions = combineVerdicts(f.functions, functionGateVerdict);
+  if (fromFunctions === "fail") return "fail";
+  const fromFindings = combineVerdicts(f.findings, nativeFindingVerdict);
+  if (fromFindings === "fail") return "fail";
+  return fromFunctions === "warning" || fromFindings === "warning" ? "warning" : "pass";
 }
 
 function externalFindingVerdict(x: Finding, mode: ToolMode): GateVerdict {
@@ -64,18 +68,14 @@ function requiredToolFailed(r: AnalysisResult): boolean {
   return (r.externalTools ?? []).some((t) => t.mode === "required" && !!t.error);
 }
 
-function gateForExternal(r: AnalysisResult, task?: string, config?: CodeReadyConfig): GateVerdict {
+/** Gate verdict from external findings alone, judged by each tool's resolved mode. */
+export function gateForExternal(r: AnalysisResult, task?: string, config?: CodeReadyConfig): GateVerdict {
   if (requiredToolFailed(r)) return "fail";
   const recorded = new Map<string, ToolMode>((r.externalTools ?? []).map((t) => [t.tool, t.mode]));
   const cfg = config ?? loadConfig(r.root);
-  let v: GateVerdict = "pass";
-  for (const x of externalFindingsOf(r)) {
-    const mode = recorded.get(x.source!) ?? resolveMode(x.source as ToolName, task, cfg);
-    const ev = externalFindingVerdict(x, mode);
-    if (ev === "fail") return "fail";
-    if (ev === "warning") v = "warning";
-  }
-  return v;
+  return combineVerdicts(externalFindingsOf(r), (x) =>
+    externalFindingVerdict(x, recorded.get(x.source!) ?? resolveMode(x.source as ToolName, task, cfg))
+  );
 }
 
 /** Evaluate the overall repository gate verdict across native and external findings. */
@@ -84,14 +84,10 @@ export function gateForRepo(
   task?: string,
   config?: CodeReadyConfig
 ): GateVerdict {
-  let v: GateVerdict = "pass";
-  for (const f of r.files) {
-    const g = gateForFile(f);
-    if (g === "fail") return "fail";
-    if (g === "warning") v = "warning";
-  }
+  const byFile = combineVerdicts(r.files, gateForFile);
+  if (byFile === "fail") return "fail";
   const ext = gateForExternal(r, task, config);
-  return ext === "fail" ? "fail" : ext === "warning" ? "warning" : v;
+  return ext === "fail" ? "fail" : ext === "warning" || byFile === "warning" ? "warning" : "pass";
 }
 
 function verdictLabel(v: GateVerdict): string {

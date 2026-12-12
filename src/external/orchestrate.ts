@@ -178,14 +178,19 @@ export function missingRequiredTools(input: MissingRequiredInput): Settled[] {
   return missing.map((t) => missingRequiredEntry(t, skipped.get(t)));
 }
 
-/** Note-only runs for project-local binaries that policy skipped and no PATH binary replaced. */
-function skippedLocalNoteRuns(
+/**
+ * Note-only runs for project-local binaries that policy skipped and no PATH
+ * binary replaced. Advisory tools only: a required tool in this position is
+ * already reported by missingRequiredTools, and listing it here as well
+ * would show the same tool twice.
+ */
+export function skippedLocalNoteRuns(
   skippedLocal: SkippedLocalBinary[],
   task: string | undefined,
   config: CodeReadyConfig
 ): Settled[] {
   return skippedLocal
-    .filter((s) => resolveMode(s.tool, task, config) !== "off")
+    .filter((s) => resolveMode(s.tool, task, config) === "advisory")
     .map((s) => ({
       run: {
         tool: s.tool,

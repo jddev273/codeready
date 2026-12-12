@@ -3,6 +3,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { AnalysisResult, FileResult, Finding, FunctionMetrics, GateVerdict } from "./model";
+import { combineVerdicts, gateForExternal } from "./output";
 import { summarizeRepo } from "./postPasses";
 
 /** Default baseline filename, committed next to the code it describes. */
@@ -223,19 +224,32 @@ function readinessWarns(result: AnalysisResult): boolean {
   return result.files.length > 0 && result.summary.readiness < READINESS_WARN;
 }
 
+/** External findings carry a tool source; native ones are CodeReady's own (or coverage's). */
+function isExternalFinding(f: Finding): boolean {
+  return !!f.source && f.source !== "codeready" && f.source !== "coverage";
+}
+
+/** Verdict from native findings only; external findings are judged separately, by mode. */
+function nativeBaselineVerdict(result: AnalysisResult): GateVerdict {
+  const all = result.files.flatMap((file) => file.findings);
+  return combineVerdicts(all, (f) => (isExternalFinding(f) ? "pass" : findingVerdict(f)));
+}
+
 /**
  * Gate for a baselined run. Function complexity is judged through
  * complexity_regression findings, not raw metrics, so accepted complexity
- * cannot fail the run a second time.
+ * cannot fail the run a second time. External findings are judged by the
+ * same mode-aware rules as the unbaselined gate (gateForExternal), so an
+ * advisory tool's findings warn rather than fail, and a required tool that
+ * failed to run still fails even if its finding was baselined away.
  */
 export function baselineGate(result: AnalysisResult): GateVerdict {
-  let verdict: GateVerdict = "pass";
-  for (const f of result.files.flatMap((file) => file.findings)) {
-    const finding = findingVerdict(f);
-    if (finding === "fail") return "fail";
-    if (finding === "warning") verdict = "warning";
-  }
-  return verdict === "pass" && readinessWarns(result) ? "warning" : verdict;
+  const native = nativeBaselineVerdict(result);
+  if (native === "fail") return "fail";
+  const external = gateForExternal(result);
+  if (external === "fail") return "fail";
+  if (native === "warning" || external === "warning") return "warning";
+  return readinessWarns(result) ? "warning" : "pass";
 }
 
 /** Resolve a --baseline flag value against the target root. */

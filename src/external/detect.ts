@@ -65,9 +65,12 @@ function executable(p: string): boolean {
   }
 }
 
+/** Executable extensions probed on Windows; elsewhere the bare name only. */
+const WIN_EXTS = ["", ".exe", ".cmd", ".bat"];
+
 function which(bin: string): string | undefined {
   const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
-  const exts = process.platform === "win32" ? ["", ".exe", ".cmd", ".bat"] : [""];
+  const exts = process.platform === "win32" ? WIN_EXTS : [""];
   for (const dir of dirs) {
     const hit = exts.map((ext) => path.join(dir, bin + ext)).find(executable);
     if (hit) return hit;
@@ -75,13 +78,30 @@ function which(bin: string): string | undefined {
   return undefined;
 }
 
-function localCandidatesForDir(dir: string, binDir: string, bin: string): string[] {
-  return [
-    path.join(dir, ".venv", binDir, bin),
-    path.join(dir, "venv", binDir, bin),
-    path.join(dir, "node_modules", ".bin", bin),
-    path.join(dir, "vendor", "bin", bin),
+/**
+ * Candidate paths for a project-local binary under one directory. Windows
+ * binaries carry an executable extension (.venv/Scripts/ruff.exe,
+ * node_modules/.bin/tsc.cmd), so the same extensions `which` probes are
+ * tried there too; other platforms probe the bare name only.
+ */
+export function localCandidatePaths(opts: {
+  dir: string;
+  binDir: string;
+  bin: string;
+  platform: NodeJS.Platform;
+}): string[] {
+  const bases = [
+    path.join(opts.dir, ".venv", opts.binDir, opts.bin),
+    path.join(opts.dir, "venv", opts.binDir, opts.bin),
+    path.join(opts.dir, "node_modules", ".bin", opts.bin),
+    path.join(opts.dir, "vendor", "bin", opts.bin),
   ];
+  const exts = opts.platform === "win32" ? WIN_EXTS : [""];
+  return bases.flatMap((base) => exts.map((ext) => base + ext));
+}
+
+function localCandidatesForDir(dir: string, binDir: string, bin: string): string[] {
+  return localCandidatePaths({ dir, binDir, bin, platform: process.platform });
 }
 
 function findLocalBinary(bin: string, root: string): string | undefined {
