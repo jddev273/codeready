@@ -131,33 +131,55 @@ function stopAgentAction(integration: "claude" | "codex", root: string, command:
  * owns the "codeready" group; other groups and other events in that group
  * are the user's and survive untouched.
  */
-function antigravityAction(root: string, command: string): InitAction {
-  const integration: Integration = "antigravity";
-  const file = path.join(root, ".agents", "hooks.json");
+/** The "codeready" group of an Antigravity hooks file, or an empty group when absent or malformed. */
+function antigravityGroup(data: Json): Json {
+  const group = data.codeready;
+  return typeof group === "object" && group !== null && !Array.isArray(group) ? group : {};
+}
+
+/** Existing Antigravity hooks state: parsed data, our group, its Stop handlers, and whether the file existed. */
+interface AntigravityState {
+  data: Json;
+  group: Json;
+  handlers: unknown[];
+  existed: boolean;
+}
+
+function readAntigravityState(file: string): { state?: AntigravityState; error?: string } {
   const existing = readJson(file);
-  if (existing.error) {
-    return { integration, file, action: "refuse", detail: `${existing.error}; fix it or remove it, then rerun init` };
-  }
+  if (existing.error) return { error: existing.error };
   const data: Json = existing.data ?? {};
-  const group: Json =
-    typeof data.codeready === "object" && data.codeready !== null && !Array.isArray(data.codeready)
-      ? data.codeready
-      : {};
+  const group = antigravityGroup(data);
   const handlers: unknown[] = Array.isArray(group.Stop) ? group.Stop : [];
-  if (hookPresent(handlers, "hook antigravity")) {
-    return { integration, file, action: "skip", detail: "CodeReady hook already present" };
-  }
+  return { state: { data, group, handlers, existed: existing.data !== undefined } };
+}
+
+/** The write/merge action that installs the Stop hook into existing Antigravity state. */
+function antigravityWriteAction(file: string, state: AntigravityState, command: string): InitAction {
   const entry: Json = { type: "command", command: `${command} hook antigravity .`, timeout: 120 };
-  data.codeready = { ...group, Stop: [...handlers, entry] };
+  const data: Json = { ...state.data, codeready: { ...state.group, Stop: [...state.handlers, entry] } };
   return {
-    integration,
+    integration: "antigravity",
     file,
-    action: existing.data ? "merge" : "write",
-    detail: existing.data
+    action: state.existed ? "merge" : "write",
+    detail: state.existed
       ? "added CodeReady Stop hook, kept existing config"
       : "created with CodeReady Stop hook",
     content: `${JSON.stringify(data, null, 2)}\n`,
   };
+}
+
+function antigravityAction(root: string, command: string): InitAction {
+  const integration: Integration = "antigravity";
+  const file = path.join(root, ".agents", "hooks.json");
+  const { state, error } = readAntigravityState(file);
+  if (!state) {
+    return { integration, file, action: "refuse", detail: `${error}; fix it or remove it, then rerun init` };
+  }
+  if (hookPresent(state.handlers, "hook antigravity")) {
+    return { integration, file, action: "skip", detail: "CodeReady hook already present" };
+  }
+  return antigravityWriteAction(file, state, command);
 }
 
 function cursorAction(root: string, command: string): InitAction {

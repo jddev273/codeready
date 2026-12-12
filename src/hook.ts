@@ -42,6 +42,41 @@ function blockingFindings(result: AnalysisResult): Finding[] {
     );
 }
 
+const CC_FAIL = 15;
+const COG_FAIL = 15;
+
+/**
+ * Findings synthesized from raw complexity metrics. A function past the
+ * fail limits fails the gate without emitting a finding of its own, so
+ * without these the block reason would be an empty list.
+ */
+function complexityFindings(result: AnalysisResult): Finding[] {
+  return result.files
+    .flatMap((f) => f.functions)
+    .filter((fn) => fn.cyclomatic > CC_FAIL || fn.cognitive > COG_FAIL)
+    .sort((a, b) => b.cyclomatic + b.cognitive - (a.cyclomatic + a.cognitive))
+    .map((fn) => ({
+      kind: "complexity_regression" as const,
+      file: fn.file,
+      line: fn.line,
+      column: 0,
+      message:
+        `"${fn.name}" is too complex: cyclomatic ${fn.cyclomatic}, cognitive ${fn.cognitive} ` +
+        `(fail limits ${CC_FAIL}/${COG_FAIL})`,
+      functionId: fn.id,
+      severity: "fail" as const,
+      evidence: "codeready" as const,
+      source: "codeready" as const,
+    }));
+}
+
+/** The findings a block reason lists: blocking ones, else all non-info, else the complexity failures. */
+function shownFindings(result: AnalysisResult, findings: Finding[]): Finding[] {
+  if (findings.length) return findings;
+  const visible = result.files.flatMap((f) => f.findings).filter((f) => f.severity !== "info");
+  return visible.length ? visible : complexityFindings(result);
+}
+
 function reasonText(result: AnalysisResult, findings: Finding[]): string {
   const lines = findings
     .slice(0, 10)
@@ -115,29 +150,33 @@ function failOutcome(platform: HookPlatform, reason: string): HookOutcome {
   return { code: 0, stdout: `${JSON.stringify({ decision: "block", reason })}\n`, stderr: "" };
 }
 
+/**
+ * Loop guard: if this turn already continued because a Stop hook blocked
+ * it, do not block again. The agent had its chance to fix the findings.
+ * Antigravity names the same flag continuationActive.
+ */
+function loopGuardTripped(platform: HookPlatform, payload: Record<string, unknown>): boolean {
+  if (payload.stop_hook_active === true) return true;
+  return platform === "antigravity" && payload.continuationActive === true;
+}
+
+/**
+ * Antigravity runs the hook with the .agents/ folder as the process cwd,
+ * not the project root; the payload's cwd field names the project, and it
+ * wins over the path argument whenever it is present.
+ */
+function gateRootFor(platform: HookPlatform, payload: Record<string, unknown>, root: string): string {
+  const cwd = payload.cwd;
+  return platform === "antigravity" && typeof cwd === "string" && cwd !== "" ? cwd : root;
+}
+
 /** Run the diff-scoped gate and answer in the platform's hook dialect. */
 export async function runHook(platform: HookPlatform, root: string): Promise<HookOutcome> {
   const payload = platform === "pre-commit" ? {} : readStdinJson();
-  // Loop guard: if this turn already continued because a Stop hook blocked
-  // it, do not block again. The agent had its chance to fix the findings.
-  // Antigravity names the same flag continuationActive.
-  if (payload.stop_hook_active === true) return passOutcome(platform);
-  if (platform === "antigravity" && payload.continuationActive === true) {
-    return passOutcome(platform);
-  }
-  // Antigravity runs the hook with the .agents/ folder as the process cwd,
-  // not the project root; the payload's cwd field names the project, and it
-  // wins over the path argument whenever it is present.
-  const gateRoot =
-    platform === "antigravity" && typeof payload.cwd === "string" && payload.cwd !== ""
-      ? payload.cwd
-      : root;
-  const result = await gateResult(platform, gateRoot);
+  if (loopGuardTripped(platform, payload)) return passOutcome(platform);
+  const result = await gateResult(platform, gateRootFor(platform, payload, root));
   if (!result) return passOutcome(platform);
   const findings = blockingFindings(result);
   if (!failed(result, findings)) return passOutcome(platform);
-  const shown = findings.length
-    ? findings
-    : result.files.flatMap((f) => f.findings).filter((f) => f.severity !== "info");
-  return failOutcome(platform, reasonText(result, shown));
+  return failOutcome(platform, reasonText(result, shownFindings(result, findings)));
 }

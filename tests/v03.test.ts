@@ -367,6 +367,22 @@ describe("agent hooks, executed for real", () => {
     assert.equal(r.out.trim(), "");
   });
 
+  it("a block caused by raw complexity alone still names the offending function", () => {
+    const dir = hookedRepo();
+    // Cyclomatic 16 in a commented one-liner: every finding is info-level,
+    // so the gate fails on raw metrics alone. The block reason must name
+    // the function instead of listing nothing after "Fix these".
+    const chain = Array.from({ length: 15 }, (_, i) => `${i} if x == ${i}`).join(" else ");
+    write(dir, "pick.py", `# Lookup expressed as a chain; the mapping ships as code.\ndef pick(x):\n    return ${chain} else 15\n`);
+    const r = cli(["hook", "claude", dir], dir, JSON.stringify({ stop_hook_active: false }));
+    assert.equal(r.code, 0, r.err);
+    const decision = JSON.parse(r.out);
+    assert.equal(decision.decision, "block");
+    assert.match(decision.reason, /pick\.py/);
+    assert.match(decision.reason, /complexity_regression/);
+    assert.match(decision.reason, /"pick" is too complex/);
+  });
+
   it("Codex gets a JSON block decision and Cursor gets a follow-up message", () => {
     const dir = hookedRepo();
     write(dir, "a.py", CLEAN + STUB);
