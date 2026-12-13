@@ -65,11 +65,18 @@ Hooks run external tools too, under a tighter profile than a full run:
 
 A project can also add its own commands to the hook. `hooks.commands`
 entries (`command`, optional `args`, optional `timeoutMs`, default
-30 seconds) run in the project root as part of every hook execution — and
-only there, never during a plain `analyze`. A command that exits non-zero
-or times out blocks the turn, with its output included in the reason. This
-is the way to put a fast project check — one test file, a formatter in
-check mode — behind the same gate.
+30 seconds) run in the project root as part of a hook execution — and
+only there, never during a plain `analyze`. They are the project's own
+code, so they follow the same rule as custom tools: they execute only
+under the caller's explicit opt-in, the `CODEREADY_ALLOW_HOOK_COMMANDS=1`
+environment variable. Installing a hook is not that opt-in — a later
+checkout can edit `codeready.json`, and the edited file must not acquire
+execution rights from an install that predates it. Without the opt-in,
+configured commands are reported as skipped in the hook output, never
+executed. With it, a command that exits non-zero or times out blocks
+the turn, with its output included in the reason. This is the way to put
+a fast project check — one test file, a formatter in check mode — behind
+the same gate.
 
 ## Harnesses without a CodeReady target
 

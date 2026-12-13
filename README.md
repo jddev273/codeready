@@ -162,7 +162,8 @@ The hook runs the fast external tools too: on each turn, `ruff` and
 (`tsc`, `mypy`, `phpstan`, `phpcs`, `vulture`) judge a whole project
 rather than a diff, so they stay out of the hook unless `hooks.external`
 opts them in. A project's own fast commands can join the same gate
-through `hooks.commands`.
+through `hooks.commands`, under the caller's opt-in
+(`CODEREADY_ALLOW_HOOK_COMMANDS=1`) — the same rule as custom tools.
 
 The check has to be fast enough to run on every turn, so it is: hooks check
 only the changed files, CodeReady's own source (over 10,000 lines) analyzes
@@ -348,7 +349,9 @@ that needs to deviate does it deliberately, in the same `codeready.json`:
   mode. They run only under your explicit opt-in (`--allow-custom-tools`
   or `CODEREADY_ALLOW_CUSTOM_TOOLS=1`): a tree cannot authorize its own
   tools, so a cloned repo's declarations are reported, never executed.
-- **`hooks`** shapes the turn-end profile described above.
+- **`hooks`** shapes the turn-end profile described above. Its
+  `commands` entries execute only under `CODEREADY_ALLOW_HOOK_COMMANDS=1`;
+  without that opt-in they are reported as skipped, never run.
 
 The full schema, including the anti-bypass rules and the custom-tool
 format, is in [docs/reference.md](docs/reference.md#configuration-the-tuning-surface).

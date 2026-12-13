@@ -27,8 +27,14 @@ when judging a report:
   explicitly allows them (`--allow-local-tools`), and a tree's own
   `codeready.json` cannot authorize executing its own binaries. Custom
   tools declared in `codeready.json` follow the same rule: they execute
-  only under the caller's explicit opt-in (`--allow-custom-tools`). To
-  scan a tree you do not trust, run with `--no-external`.
+  only under the caller's explicit opt-in (`--allow-custom-tools`). So
+  do project commands declared for hooks (`hooks.commands`): they run
+  only when the caller sets `CODEREADY_ALLOW_HOOK_COMMANDS=1`, and
+  installing a hook is not that opt-in — a checkout that edits
+  `codeready.json` cannot acquire execution rights from an install that
+  predates the edit. Without the opt-in, configured hook commands are
+  reported as skipped, never executed. To scan a tree you do not trust,
+  run with `--no-external`.
 - The security pass is syntactic pattern matching over the parse tree,
   not data-flow analysis. A finding it misses is a coverage limit, not a
   vulnerability in CodeReady; a way to make CodeReady itself execute

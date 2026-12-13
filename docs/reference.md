@@ -209,10 +209,15 @@ install keeps the defaults described in this document. The newer keys:
   run in hooks (`"fast"`, the default; `"all"`; `"off"`; or a per-tool
   record), and `commands` adds project commands to hook executions (see
   [integrations.md](integrations.md#external-tools-and-extra-commands-in-hooks)).
+  Those commands execute only under the caller's opt-in,
+  `CODEREADY_ALLOW_HOOK_COMMANDS=1`; without it they are reported as
+  skipped, never run.
 
 A malformed `codeready.json` fails the run with the specific errors
-listed — the CLI and the hook both validate before trusting any value, so
-a typo cannot silently change what the gate enforces.
+listed — a JSON syntax error names the file and the parse problem, and
+unknown keys are errors, not ignored. Every entry point (the CLI
+commands, the hook and the MCP server) validates before trusting any
+value, so a typo cannot silently change what the gate enforces.
 
 ## Churn × complexity
 
