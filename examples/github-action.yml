@@ -24,8 +24,11 @@ jobs:
           node-version: 24
 
       - name: Install CodeReady from source
+        # Pinned to the v0.3.0 release tag so the gate cannot drift with
+        # main. Once @jddev273/codeready is published on npm, this step
+        # becomes an npx call instead.
         run: |
-          git clone --depth 1 https://github.com/jddev273/codeready.git /tmp/codeready
+          git clone --depth 1 --branch v0.3.0 https://github.com/jddev273/codeready.git /tmp/codeready
           npm --prefix /tmp/codeready ci
           npm --prefix /tmp/codeready run build
 

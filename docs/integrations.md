@@ -15,18 +15,19 @@ merge is refused with the reason printed, and init exits 2. Running init
 twice changes nothing the second time.
 
 Every agent hook runs the same gate: `codeready hook <platform> .` checks
-the files changed in the working tree (staged files for pre-commit), applies
-`.codeready-baseline.json` when one exists, and blocks only on failures —
-stubs, parse errors and fail-severity findings. Warnings do not block a
-turn. A clean diff passes instantly. Hooks skip external linters so the
-check stays fast and deterministic; CI and manual runs still get the full
-orchestration.
+the files changed in the working tree (staged files for pre-commit) and
+applies `.codeready-baseline.json` when one exists. A hook blocks on
+failures — stubs, parse errors and fail-severity findings — and on two
+warning-level findings that are themselves attempts to dodge the gate: a
+new suppression comment or a newly skipped test in the changed files.
+Other warnings do not block a turn. A clean diff passes instantly.
 
 ## What blocks and what only advises
 
 | Integration | File | Enforcement |
 |---|---|---|
 | Claude Code | `.claude/settings.json` | **Blocking.** A Stop hook returns a JSON block decision with the findings as the reason, so Claude keeps working instead of ending the turn. |
+| VS Code Copilot (agent mode) | `.claude/settings.json` — the Claude Code file | **Blocking.** With `chat.useClaudeHooks` enabled, Copilot's agent mode reads the same settings file, and Stop is one of its hook events, so the same block decision applies. Not a separate init target: `codeready init . --claude` is the wiring. |
 | Codex | `.codex/hooks.json` | **Blocking.** A Stop hook returns a JSON block decision, which Codex turns into a continuation prompt. Project hooks must be reviewed and trusted once via `/hooks` before they run. |
 | Cursor | `.cursor/hooks.json` | **Advisory.** Cursor's stop hook cannot block the turn from ending. On failure it sends the findings back as a follow-up message, with a loop limit of 5. |
 | Antigravity | `.agents/hooks.json` | **Blocking.** A Stop hook returns a `continue` decision with the findings as the reason, so the agent re-enters the loop instead of ending the turn. The hook gates on the project path in the hook payload, because Antigravity runs hooks from the `.agents/` folder. |
@@ -37,6 +38,56 @@ The Stop hooks carry a loop guard: if a turn already continued because a
 Stop hook blocked it (`stop_hook_active` in the Claude Code and Codex
 payloads, `continuationActive` in Antigravity's), CodeReady lets it end.
 The agent had its chance to fix the findings; an infinite loop helps nobody.
+
+## External tools and extra commands in hooks
+
+Hooks run external tools too, under a tighter profile than a full run:
+
+- By default only the fast, file-scoped tools — `ruff` and `eslint` — run,
+  and only on the changed files whose language they judge. A Python-only
+  change never invokes ESLint, and a tool with no files in the change does
+  not run at all.
+- Every tool is capped at 30 seconds in a hook, so a slow linter cannot
+  hang a turn.
+- Project-scoped tools (`tsc`, `mypy`, `phpstan`, `phpcs`, `vulture`)
+  judge a whole project rather than a diff, so they stay out of hooks by
+  default. `hooks.external` in `codeready.json` changes the set: `"all"`,
+  `"off"`, or a per-tool record such as `{ "tsc": true }`.
+- Blocking in a hook is by severity, the same rule as for native findings:
+  a fail-severity diagnostic (a Ruff `E9`, an ESLint error) blocks the turn
+  whatever the tool's mode, and warning-level diagnostics never block on
+  their own. Tool modes keep their usual meaning for the `analyze` and CI
+  verdicts, and a `required` tool that cannot run fails a hook just as it
+  fails any other run.
+- Custom tools (`customTools`) follow the same caller opt-in as everywhere
+  else; in a hook that means the `CODEREADY_ALLOW_CUSTOM_TOOLS=1`
+  environment variable, since a hook invocation takes no flags.
+
+A project can also add its own commands to the hook. `hooks.commands`
+entries (`command`, optional `args`, optional `timeoutMs`, default
+30 seconds) run in the project root as part of every hook execution — and
+only there, never during a plain `analyze`. A command that exits non-zero
+or times out blocks the turn, with its output included in the reason. This
+is the way to put a fast project check — one test file, a formatter in
+check mode — behind the same gate.
+
+## Harnesses without a CodeReady target
+
+The Claude Code wiring reaches one more harness: **Grok Build** reads
+`.claude/settings.json` natively, Stop hook included, so the same
+`--claude` output gates it. **Qwen Code** and **OpenHands** speak the same
+Claude-shaped contract from their own settings files
+(`.qwen/settings.json`, `.openhands/hooks.json`); CodeReady does not
+generate those files yet.
+
+The rest have no turn-end veto CodeReady can use today, so there is no
+integration to install: **Cline** (its `TaskComplete` hook is audit-only),
+**Crush** (no Stop event), **Continue CLI** (loads Claude-format hooks but
+does not dispatch them in current builds) and **OpenCode** (no native
+Stop; gating it needs a plugin, which is separate work). Agents and
+editors without a compatible hook surface — Windsurf, or a plain editor
+with no agent — are likewise unsupported. The MCP server still works with
+anything that speaks MCP; only the automatic Stop-hook check is missing.
 
 ## Diff-scoped runs
 
@@ -83,8 +134,9 @@ suppression comment.
 
 ## Removing an integration
 
-- Claude Code / Codex: delete the CodeReady entry from the `Stop` hooks in
-  `.claude/settings.json` or `.codex/hooks.json`.
+- Claude Code / VS Code Copilot: delete the CodeReady entry from the
+  `Stop` hooks in `.claude/settings.json`. Codex: the same entry in
+  `.codex/hooks.json`.
 - Cursor: delete the CodeReady entry from `hooks.stop` in
   `.cursor/hooks.json`.
 - Antigravity: delete the `Stop` entry from the `codeready` group in

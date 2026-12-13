@@ -11,7 +11,7 @@ SonarSource, and how the clone, class-metric and clean-code passes work.
 flowchart LR
   S["Source tree + codeready.json"] --> P["tree-sitter ASTs (7 languages)"]
   S --> E["External linters (7 tools, parallel)"]
-  P --> M["Complexity, Completeness, Clones, Coupling, CK, Security"]
+  P --> M["Complexity, Completeness, Anti-bypass, Clones, Coupling, CK, Security"]
   E --> N["Normalized Findings + Evidence Tiers"]
   M --> N
   N --> O["CLI Gate (0/1/2) · JSON · SARIF 2.1.0 · stdio MCP"]
@@ -136,6 +136,83 @@ intent:
 The philosophy is enforced as a pair: `redundant_comment` +
 `commented_out_code` forbid noise; `missing_doc_comment` +
 `unexplained_complexity` require signal. Comment the why, not the what.
+
+## Anti-bypass checks (evidence tier `[codeready]`)
+
+The completeness layer's logic applied to cheating the gate itself: a
+change must not quietly opt out of the checks that would have caught it.
+Detection is deliberately narrow — a suppression directive must *start* a
+comment line, and a skip marker must sit on a test construct — so the same
+words in prose, string literals and documentation examples never fire.
+
+- **suppression** — `noqa`, `type: ignore`, `pylint: disable=…`,
+  `@ts-ignore`, and `eslint-disable` / `eslint-disable-next-line` /
+  `eslint-disable-line`. A directive that names the rule(s) it silences is
+  reported at info severity with the rules in `ruleId`; a blanket
+  directive — no rules named, `pylint: disable=all`, or `@ts-ignore`,
+  which cannot name a rule — is a warning.
+- **skipped_test** — `it.skip` / `describe.skip` / `test.skip` (and the
+  `context` / `specify` / `suite` aliases), `xit` / `xdescribe` / `xtest`,
+  and the Python decorators `pytest.mark.skip`, `pytest.mark.skipif`,
+  `unittest.skip`, `unittest.skipIf`, `unittest.skipUnless`. Warning.
+
+Two deliberate non-goals: `@ts-expect-error` is not flagged (it fails the
+build when the error disappears, so it cannot silently rot), and
+`pytest.mark.xfail` is not flagged (the test still runs, and an unexpected
+pass is reported).
+
+In a diff-scoped run — the hook case — a non-info suppression or
+skipped-test finding fails the gate outright: it blocks the turn even
+though it is only warning severity. In a full run both kinds count at
+their severity like any other finding. Both kinds accept the usual
+per-kind config (`checks` severity or `"off"`, `exclude` path globs).
+
+## Configuration: the tuning surface
+
+Everything a project can tune lives in `codeready.json`; an unconfigured
+install keeps the defaults described in this document. The newer keys:
+
+- **`checks`** — per-kind severity (`"info"`, `"warning"`, `"fail"`) or
+  `"off"` for the six completeness-layer kinds: `stub`, `satd`,
+  `empty_catch`, `placeholder_return`, `suppression`, `skipped_test`. A
+  severity override changes the reported severity and how the `analyze`
+  gate treats the kind. `"off"` silences the kind entirely, score
+  included; the stricter `audit` keeps its own rule for stubs — a stub
+  that is not off fails an audit at any severity setting, and counts
+  against the readiness score.
+- **`complexity`** — `cyclomaticWarn` / `cyclomaticFail` /
+  `cognitiveWarn` / `cognitiveFail` (defaults 10 / 15 / 10 / 15; each warn
+  must sit below its fail).
+- **`readiness.warnBelow`** — the readiness score below which a run warns
+  (default 90).
+- **`satdAllow`** — a regular expression for SATD markers that never fire,
+  for teams whose markers carry a ticket key, e.g.
+  `"satdAllow": "TODO\\(JIRA-\\d+\\)"`. Matching is against the marker
+  comment's text.
+- **`exclude`** — per-kind path globs (`**`, `*`, `?` over root-relative
+  paths): findings of that kind under a matching path are silenced, e.g.
+  `"exclude": { "stub": ["fixtures/**"] }`.
+- **`customTools`** — declarative extra CLI tools, each
+  `{ id, command, args?, files?, format, mode?, severity?, timeoutMs? }`.
+  `format` is `{ "type": "json" }` (an array of
+  `{ file, line, message, severity?, ruleId? }`) or
+  `{ "type": "regex", "pattern" }` with named groups `file` and `message`
+  (`line`, `severity`, `ruleId` optional). `files: "changed"` (the
+  default) appends the run's files to the command; `"none"` appends
+  nothing. Modes work like a built-in tool's, including fail-closed
+  behaviour for a `required` tool that cannot run. Execution itself needs
+  the caller's opt-in — `--allow-custom-tools` or
+  `CODEREADY_ALLOW_CUSTOM_TOOLS=1`; without it each declared tool appears
+  in the report as a note-only run, never executed. A tree cannot
+  authorize its own tools.
+- **`hooks`** — the hook profile: `external` selects which built-in tools
+  run in hooks (`"fast"`, the default; `"all"`; `"off"`; or a per-tool
+  record), and `commands` adds project commands to hook executions (see
+  [integrations.md](integrations.md#external-tools-and-extra-commands-in-hooks)).
+
+A malformed `codeready.json` fails the run with the specific errors
+listed — the CLI and the hook both validate before trusting any value, so
+a typo cannot silently change what the gate enforces.
 
 ## Churn × complexity
 

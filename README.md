@@ -18,9 +18,9 @@ def add(a, b):
     pass
 ```
 
-With a blocking Stop hook installed (below), the agent is stopped from
-ending the turn there. The hook runs the gate on the changed files first.
-Real output, captured in a scratch directory:
+With a Stop hook installed (below), the turn can't end yet — the hook runs
+the gate on the changed files first. Real output, captured in a scratch
+directory:
 
 ```text
 codeready audit /tmp/cr-demo
@@ -51,17 +51,16 @@ codeready audit /tmp/cr-demo
 readiness: 100/100   input: 4c8c12612b0fadac
 stubs: 0   satd: 0   empty_catch: 0   placeholder_return: 0
 
-complete: no stubs, SATD markers, empty handlers, or placeholder returns found.
+complete: no stubs, SATD markers, empty handlers, placeholder returns, suppressions, or skipped tests found.
 ```
 
 Exit code 0 — the turn ends. This same stub was caught live in Claude Code,
-Codex, Antigravity and Grok Build sessions during testing; in each one the
-stop was blocked and the agent was handed the finding.
+Codex, Antigravity and Grok Build sessions during testing.
 
 ### The same catch, live
 
-Captured from a live Claude Code session during testing. The agent writes
-the stub, declares itself done, and the Stop hook answers:
+Captured from a live Claude Code session. The agent writes the stub,
+declares itself done, and the Stop hook answers:
 
 ```text
 DONE
@@ -138,7 +137,7 @@ Two ways to connect an agent, and they are different:
   ```
 
 - **A Stop hook makes the check automatic.** The agent doesn't decide
-  whether to run it; the harness runs it at the end of every turn, and a
+  whether to run it; the host application runs it at the end of every turn, and a
   failure blocks the stop and hands back the findings.
 
 | Integration | Enforcement |
@@ -150,22 +149,35 @@ Two ways to connect an agent, and they are different:
 | pre-commit | **Blocking** — checks staged files, exits non-zero on failure. |
 | GitHub Actions | **Blocking** — full audit; exit 2 fails the job. |
 
-`codeready init .` installs all six. Full details, including the loop guard
-that keeps a blocked turn from looping forever and how to remove each
-integration: [docs/integrations.md](docs/integrations.md).
+`codeready init .` installs all six. The Claude Code wiring also serves
+VS Code Copilot's agent mode and Grok Build, which read the same settings
+file. Full details, including the loop guard that keeps a blocked turn
+from looping forever, the harnesses with no blocking hook to wire into,
+and how to remove each integration:
+[docs/integrations.md](docs/integrations.md).
+
+The hook runs the fast external tools too: on each turn, `ruff` and
+`eslint` check the changed files in their own languages, each capped at
+30 seconds so a turn never waits on a linter. Project-scoped tools
+(`tsc`, `mypy`, `phpstan`, `phpcs`, `vulture`) judge a whole project
+rather than a diff, so they stay out of the hook unless `hooks.external`
+opts them in. A project's own fast commands can join the same gate
+through `hooks.commands`.
 
 The check has to be fast enough to run on every turn, so it is: hooks check
 only the changed files, CodeReady's own source (over 10,000 lines) analyzes
 in about a second, and a full audit of this repository takes about four
-seconds. It makes no AI calls of its own — no API keys, no inference costs:
-an independent, deterministic check on the work, not another model asked to
-review the first one. No network, no models, no guessing — the same tree,
-at the same path, with the same config and the same external tool versions,
+seconds. It makes no AI calls and no network calls of its own — no API
+keys, no inference costs: an independent, deterministic check on the work,
+not another model asked to review the first one. The same tree, at the
+same path, with the same config and the same external tool versions,
 produces byte-identical JSON.
 
-**Languages (7):** Python, TypeScript/JavaScript, Go, Rust, Java, PHP, C# (`web-tree-sitter`).
-**External linters orchestrated (7):** `ruff`, `eslint`, `mypy`, `tsc`, `vulture`, `phpstan`, `phpcs`.
-**Interfaces:** CLI (`codeready`), stdio MCP server (`codeready-mcp`), SARIF 2.1.0 (`--sarif`).
+| | |
+|---|---|
+| Languages (7) | Python, TypeScript/JavaScript, Go, Rust, Java, PHP, C# (`web-tree-sitter`) |
+| External linters orchestrated (7) | `ruff`, `eslint`, `mypy`, `tsc`, `vulture`, `phpstan`, `phpcs` |
+| Interfaces | CLI (`codeready`), stdio MCP server (`codeready-mcp`), SARIF 2.1.0 (`--sarif`) |
 
 ## Quickstart
 
@@ -182,7 +194,7 @@ npm link
 
 ```sh
 codeready analyze <path> [--json] [--sarif] [--top N] [--task T]
-         [--with ruff,mypy] [--without eslint] [--no-external] [--allow-local-tools]
+         [--with ruff,mypy] [--without eslint] [--no-external] [--allow-local-tools] [--allow-custom-tools]
 codeready audit <path> [--json]
 codeready hotspots <path> [--top N] [--json]
 codeready compare <before> <after> --task <task> [--json]
@@ -200,18 +212,17 @@ Exit codes: `0` pass, `1` warning, `2` fail — wire it into CI or an agent loop
 
 | Command | What it answers |
 |---|---|
-| `analyze` | Where is the complexity? Gate: fail if any function has cyclomatic > 15 or cognitive > 15; warn above 10. |
+| `analyze` | Where is the complexity? Gate: fail if any function has cyclomatic > 15 or cognitive > 15; warn above 10 (thresholds configurable). |
 | `audit` | Is the work actually finished? Stubs, SATD markers, empty exception handlers, placeholder returns. Fail on any stub; warn below readiness 90. |
 | `hotspots` | Riskiest functions: cognitive × churn when git history exists, else top-N by complexity. |
 | `compare` | Did this change make things worse? Task-aware gate over directories or git refs (see below). |
 | `trend` / `record` | Metric history per commit; regressions surface as deltas. |
 | `baseline` | Record existing debt once. Runs with `--baseline` block only new or worsened findings, so a legacy repo can adopt the gate today. |
-| `init` | Wire the gate into Claude Code, Codex, Cursor, Antigravity, pre-commit and GitHub Actions in one command. Existing config is merged, never overwritten. |
+| `init` | Wire the gate into Claude Code, Codex, Cursor, Antigravity, pre-commit and GitHub Actions in one command. |
 
 ## Diff scope and the baseline ratchet
 
-Agent hooks check only the changed files, so the gate stays fast in a large
-repo:
+Diff-scoped runs check only the changed files:
 
 ```sh
 codeready audit . --changed    # staged + unstaged + untracked
@@ -225,10 +236,9 @@ codeready baseline .           # writes .codeready-baseline.json, commit it
 codeready audit . --baseline   # accepted debt passes, new debt blocks
 ```
 
-Finding identity carries no line numbers, so moving code does not resurrect
-accepted findings. Complexity is ratcheted per function. Full details,
-including what blocks, what only advises, and how to remove each
-integration: [docs/integrations.md](docs/integrations.md).
+A finding's identity carries no line numbers, so moving code does not resurrect
+accepted findings. Complexity is ratcheted per function. Baseline details:
+[docs/integrations.md](docs/integrations.md#baseline-ratchet).
 
 ## The completeness layer
 
@@ -239,13 +249,22 @@ stop: a check for work that was left unfinished.
 - **satd** — `TODO` / `FIXME` / `HACK` / `XXX` markers in comments
 - **empty_catch** — exception handlers that swallow silently
 - **placeholder_return** — `return {}` / `return []` in non-trivial functions, and any function whose only statement returns an empty literal (`[]`, `{}`, `null`, `""`, …)
+- **suppression** — comments that silence the checkers themselves: `noqa`, `type: ignore`, `pylint: disable`, `@ts-ignore`, `eslint-disable`. One that names the rule it silences is reported as info; a blanket one is a warning
+- **skipped_test** — tests disabled instead of fixed: `it.skip`, `describe.skip`, `xit`, `@pytest.mark.skip`, `unittest.skip` and their kin
 
 Deliberate no-ops are respected, not flagged — but the comment has to say
 so: an explicit marker ("deliberately empty", "deliberate no-op") exempts
 an empty body, while an ordinary descriptive comment does not. Empty
 exception handlers accept an explanatory comment ("best effort, ignore").
 `@abstractmethod`s and idiomatic empty TS constructors are not stubs.
-A `# TODO` comment is never an explanation.
+A `# TODO` comment is never an explanation. Two markers are deliberately
+not flagged: `@ts-expect-error` (it fails the build when the error
+disappears, so it cannot rot silently) and `pytest.mark.xfail` (the test
+still runs, and an unexpected pass is reported).
+
+In a diff-scoped run — the hook case — a new warning-level suppression or
+skipped test blocks the turn like a failure. A change does not get to opt
+out of the gate that caught it.
 
 Findings feed a per-file readiness score; reports print the worst file's
 readiness next to the headline number, because a repo-level average can
@@ -254,11 +273,13 @@ hide a small unfinished file. The scoring formula is in
 
 ## External tool orchestration
 
-CodeReady does not reimplement linters — it calls them. When `ruff`,
+CodeReady does not reimplement linters. It calls them. When `ruff`,
 `eslint`, `mypy`, `tsc`, `vulture`, `phpstan`, or `phpcs` are installed
-(`PATH` only, by default), their
-JSON/text output is ingested, normalized into findings (`kind: "external"`,
-`evidence: "external"`, `source` + `ruleId` preserved), and folded into the gate. Installed tools run in parallel, so the gate's wall-clock stays close to the slowest single tool rather than the sum of all of them.
+(`PATH` only, by default), their JSON/text output is ingested, normalized
+into findings (`kind: "external"`, `evidence: "external"`, `source` +
+`ruleId` preserved), and folded into the gate. Installed tools run in
+parallel, so the gate's wall-clock stays close to the slowest single tool
+rather than the sum of all of them.
 
 Configure in `codeready.json` (discovered by walking up from the target):
 
@@ -283,35 +304,72 @@ installed fails the gate too), `advisory` (reported, soft),
 `off`. CLI flags `--with` / `--without` / `--no-external` override config.
 
 Project-local binaries (`.venv`, `node_modules/.bin`, `vendor/bin`) are
-never executed by default — analyzing an unfamiliar tree must not run that
+never executed by default: analyzing an unfamiliar tree must not run that
 tree's code. When one is found but skipped, the run says so. To use
 project-local tools on a tree you trust, pass `--allow-local-tools` or set
 `CODEREADY_ALLOW_LOCAL_TOOLS=1`. A tree's own `codeready.json` can request
 local binaries with `"allowLocalBinaries": true`, but a tree cannot
 authorize execution of its own code, so the request alone is ignored.
 
-External tools load the analyzed tree's own configuration and plugins —
-that is how ESLint and friends work. When scanning a tree you do not
+External tools load the analyzed tree's own configuration and plugins.
+That is how ESLint and friends work. When scanning a tree you do not
 trust, run with `--no-external`, or in a sandbox, so no tree-supplied
-code executes at all.
-`--sarif` emits SARIF 2.1.0 for GitHub code scanning; see
-`examples/github-action.yml` for a PR-gate workflow.
+code executes at all. For a PR gate with SARIF upload, see
+`examples/github-action.yml`.
+
+## Tuning the gate
+
+An unconfigured install has a position: the defaults in this README are
+the product's defaults, and no config file is needed to start. A project
+that needs to deviate does it deliberately, in the same `codeready.json`:
+
+```json
+{
+  "checks": { "satd": "info", "skipped_test": "fail" },
+  "complexity": { "cyclomaticFail": 20 },
+  "readiness": { "warnBelow": 85 },
+  "satdAllow": "TODO\\(JIRA-\\d+\\)",
+  "exclude": { "stub": ["fixtures/**"] },
+  "customTools": [
+    { "id": "mycheck", "command": "mycheck", "format": { "type": "json" }, "mode": "advisory" }
+  ],
+  "hooks": { "external": { "tsc": true }, "commands": [{ "command": "make", "args": ["check-fast"] }] }
+}
+```
+
+- **`checks`** sets a severity (or `"off"`) per completeness kind
+  (`stub`, `satd`, `empty_catch`, `placeholder_return`, `suppression`,
+  `skipped_test`), for projects whose rules differ.
+- **`complexity`** and **`readiness.warnBelow`** move the gate thresholds;
+  **`satdAllow`** is a regex for SATD markers that never fire, such as
+  ticket-keyed TODOs; **`exclude`** silences a kind under path globs.
+- **`customTools`** declares extra CLI tools of your own: a command, an
+  output format (JSON diagnostics, or a regex over line output), and a
+  mode. They run only under your explicit opt-in (`--allow-custom-tools`
+  or `CODEREADY_ALLOW_CUSTOM_TOOLS=1`): a tree cannot authorize its own
+  tools, so a cloned repo's declarations are reported, never executed.
+- **`hooks`** shapes the turn-end profile described above.
+
+The full schema, including the anti-bypass rules and the custom-tool
+format, is in [docs/reference.md](docs/reference.md#configuration-the-tuning-surface).
+A malformed config fails the run with the errors listed. A typo cannot
+silently change what the gate enforces.
 
 ## Security pass
 
 Deterministic, tree-sitter based (no new dependencies). These are
-syntactic pattern checks over the parse tree — not data-flow or taint
+syntactic pattern checks over the parse tree, not data-flow or taint
 analysis: they flag suspicious shapes, they do not prove a path from
 source to sink.
 
-- **hardcoded_secret** — secret-shaped names (`*_key`, `password`, `token`…)
+- **hardcoded_secret**: secret-shaped names (`*_key`, `password`, `token`…)
   bound to high-entropy literals. Paths, URLs, and namespaced labels
-  (`"cj:access_token"`) are excluded — precision over recall.
-- **dangerous_call** — `eval`/`exec` (fail), `os.system`, `shell=True`,
+  (`"cj:access_token"`) are excluded: precision over recall.
+- **dangerous_call**: `eval`/`exec` (fail), `os.system`, `shell=True`,
   `pickle.loads`, `yaml.load` without a Loader, `child_process.exec`.
-- **sql_injection** — SQL-keyword string + dynamic construction (`+` / f-string
+- **sql_injection**: a SQL-keyword string built at runtime (`+` / f-string
   / template interpolation) passed to `execute`/`query`/`raw`.
-- **bare_except** — `except:` / `except Exception:`.
+- **bare_except**: `except:` / `except Exception:`.
 
 ## Coupling
 
@@ -321,26 +379,26 @@ Tells you where a change ripples before you make it.
 
 ## Compare tasks
 
-- `feature_addition` — fail on new warning-level findings or completeness regression
-- `refactor` — fail if total cyclomatic or cognitive complexity increased, or on new warning-level findings
-- `bugfix` — fail on new warning-level findings in touched code
-- `ai_generated_review` — fail on any remaining stub, SATD marker, dead code,
+- `feature_addition`: fail on new warning-level findings or completeness regression
+- `refactor`: fail if total cyclomatic or cognitive complexity increased, or on new warning-level findings
+- `bugfix`: fail on new warning-level findings in touched code
+- `ai_generated_review`: fail on any remaining stub, SATD marker, dead code,
   duplication, or security finding. External linter findings count as
   new-severe findings under this task.
 
 ## Reference
 
-Scoring formulas, evidence tiers, the cognitive-complexity deviations,
+The scoring formulas, evidence tiers, cognitive-complexity deviations,
 determinism details, clone detection, class metrics and the full
-clean-code check catalog live in [docs/reference.md](docs/reference.md).
+clean-code check catalog are in [docs/reference.md](docs/reference.md).
 Hook and CI setup details live in
 [docs/integrations.md](docs/integrations.md).
 
 ## Limits (honest)
 
 - Won't judge architecture, naming, or correctness.
-- `unused_function` is a heuristic — framework-wired entry points (decorated
-  functions, exports) are excluded, but dynamic dispatch can still fool it.
+- `unused_function` is a heuristic. Framework-wired entry points (decorated
+  functions, exports) are excluded, but runtime dispatch can still fool it.
 - Magic numbers only surface inside already-complex functions (CC > 10).
 - Minified/bundled files (`*.min.js`, `*.bundle.js`, `*.min.css`) are skipped.
 - Security pass is syntactic and currently covers Python and
@@ -348,5 +406,5 @@ Hook and CI setup details live in
   `hardcoded_secret` trades recall for precision (weak passwords may pass).
 - Churn needs a git repo with history; shallow clones understate risk.
 - Cognitive complexity won't match SonarQube number-for-number (documented
-  deviations in [docs/reference.md](docs/reference.md#cognitive-complexity-deviations-from-sonarsource)) —
-  treat it as CodeReady's own dialect.
+  deviations in [docs/reference.md](docs/reference.md#cognitive-complexity-deviations-from-sonarsource)).
+  Treat it as CodeReady's own dialect.
