@@ -307,7 +307,9 @@ export function checkOptionsFor(config: CodeReadyConfig, rel: string): FileCheck
   return { satdAllow: satdAllowRegex(config), off, excluded: excludedKindsFor(config, rel), severity };
 }
 
-const CHECK_KINDS = ["stub", "satd", "empty_catch", "placeholder_return", "suppression", "skipped_test"];
+const CHECK_KINDS = [
+  "stub", "satd", "empty_catch", "placeholder_return", "suppression", "skipped_test", "test_weakening",
+];
 const SEVERITIES = ["info", "warning", "fail"];
 const MODES = ["required", "advisory", "off"];
 

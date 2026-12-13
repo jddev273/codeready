@@ -5,28 +5,19 @@
 // version of each changed file and marks the current findings whose
 // identity (the baseline findingKey) already exists there as
 // preExisting; the gates skip marked findings.
-import { execFileSync } from "child_process";
-import * as path from "path";
 import { findingKey } from "../baseline";
 import { analyzeBypass } from "../bypass";
 import { checkOptionsFor } from "../external/config";
 import { ADAPTERS } from "../languages/registry";
 import { AnalysisResult, CodeReadyConfig, Finding } from "../model";
 import { languageForFile, parseSource } from "../parsers";
-import { gitTopLevel } from "./changed";
+import { readGitBlob, repoRelativePath } from "./changed";
 
 const BYPASS_KINDS: ReadonlySet<string> = new Set(["suppression", "skipped_test"]);
 
 /** Exact bytes of `rel` (repo-relative, posix) at HEAD, or null when HEAD has no such file. */
-function headBlob(repoRoot: string, rel: string): Buffer | null {
-  try {
-    return execFileSync("git", ["-C", repoRoot, "cat-file", "blob", `HEAD:${rel}`], {
-      timeout: 60_000,
-      maxBuffer: 64 * 1024 * 1024,
-    });
-  } catch {
-    return null;
-  }
+export function headBlob(repoRoot: string, rel: string): Buffer | null {
+  return readGitBlob(repoRoot, `HEAD:${rel}`);
 }
 
 /** Multiset of bypass finding identities in one file's HEAD version, or null when it has none at HEAD. */
@@ -69,17 +60,19 @@ function markFile(
 }
 
 /**
- * Mark diff-scoped bypass findings that already exist at HEAD. No-op for
- * full-tree runs (no scope), outside git, and before the first commit
- * (no HEAD: everything in the change is new by definition).
+ * Mark diff-scoped bypass findings that already exist at HEAD. The
+ * caller (applyDiffPasses) has already established that the run is
+ * diff-scoped inside a git tree; before the first commit there is no
+ * HEAD, so every finding counts as new by definition.
  */
-export async function markPreExistingBypass(result: AnalysisResult, config: CodeReadyConfig): Promise<void> {
-  if (!result.scope) return;
-  const repoRoot = gitTopLevel(result.root);
-  if (!repoRoot) return;
+export async function markPreExistingBypass(
+  result: AnalysisResult,
+  config: CodeReadyConfig,
+  repoRoot: string
+): Promise<void> {
   for (const file of result.files) {
     if (!file.findings.some(isBypass)) continue;
-    const repoRel = path.relative(repoRoot, path.join(result.root, file.file)).split(path.sep).join("/");
+    const repoRel = repoRelativePath(repoRoot, result.root, file.file);
     const headKeys = await headBypassKeys({ repoRoot, repoRel, label: file.file, config });
     if (headKeys) markFile(file.findings, headKeys);
   }

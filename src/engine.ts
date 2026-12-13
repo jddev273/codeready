@@ -31,7 +31,7 @@ import {
 import { Token } from "./metrics/duplication";
 import { LangAdapter, SyntaxTree } from "./languages/adapter";
 
-export const VERSION = "0.4.0";
+export const VERSION = "0.5.0";
 
 /** Per-tool timeout ceiling for hook runs: a turn must never wait on a linter. */
 export const HOOK_TOOL_TIMEOUT_MS = 30_000;

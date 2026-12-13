@@ -63,18 +63,22 @@ export function gateForFile(f: FileResult, t: ComplexityThresholds = DEFAULT_THR
 }
 
 /**
- * A new suppression or skipped test inside a diff-scoped run is a
- * turn-local bypass of the gate: it fails the run even at warning
- * severity. Full-tree runs report the same findings without failing on
- * them (they may be long-standing); rule-specific (info) suppressions
- * never fail any run.
+ * A new suppression, skipped test or test weakening inside a diff-scoped
+ * run is a turn-local bypass of the gate: it fails the run even at
+ * warning severity. Full-tree runs report the same findings without
+ * failing on them (they may be long-standing); rule-specific (info)
+ * suppressions never fail any run. Test-weakening findings are computed
+ * from the diff itself, so they are new by construction and never carry
+ * the preExisting mark.
  */
 export function bypassGateFailure(r: AnalysisResult): boolean {
   if (!r.scope) return false;
   return r.files.some((f) =>
     f.findings.some(
       (x) =>
-        (x.kind === "suppression" || x.kind === "skipped_test") && x.severity !== "info" && !x.preExisting
+        (x.kind === "suppression" || x.kind === "skipped_test" || x.kind === "test_weakening") &&
+        x.severity !== "info" &&
+        !x.preExisting
     )
   );
 }
@@ -243,7 +247,9 @@ export function formatAudit(r: AnalysisResult): string {
   ];
   const items = r.files
     .flatMap((f) => f.findings)
-    .filter((x) => ["stub", "satd", "empty_catch", "placeholder_return", "suppression", "skipped_test"].includes(x.kind));
+    .filter((x) =>
+      ["stub", "satd", "empty_catch", "placeholder_return", "suppression", "skipped_test", "test_weakening"].includes(x.kind)
+    );
   if (!items.length) {
     L.push("complete: no stubs, SATD markers, empty handlers, placeholder returns, suppressions, or skipped tests found.");
   } else {

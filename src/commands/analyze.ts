@@ -8,7 +8,7 @@ import { toSarif } from "../sarif";
 import { configProblems, loadConfig } from "../external/config";
 import { AnalysisResult, CodeReadyConfig } from "../model";
 import { DiffSelection, selectDiffFiles } from "../git/changed";
-import { markPreExistingBypass } from "../git/headBypass";
+import { applyDiffPasses } from "../git/diffPasses";
 import { applyBaseline, baselineGate, baselinePath, Baseline, createBaseline, loadBaseline } from "../baseline";
 import { CliFlags, exitFor, flagVal, isMissingPath } from "./args";
 
@@ -25,6 +25,8 @@ interface AnalyzeRun {
 interface ScopedOptions {
   opts: AnalyzeOptions;
   scope?: AnalysisResult["scope"];
+  /** Set when the diff named no analyzable files: the run still happens, because a deleted test file is gateable on its own. */
+  emptySelection?: DiffSelection;
 }
 
 function renderAnalyzeOutput(ctx: {
@@ -54,12 +56,15 @@ function printEmptyDiff(run: AnalyzeRun, selection: DiffSelection): void {
   );
 }
 
-/** Diff-scoped options, or null when the diff is empty and already reported. */
+/** Diff-scoped options. An empty selection still runs: deleting a test file leaves no files to analyze, but the deletion itself can gate. */
 function diffScope(run: AnalyzeRun): ScopedOptions | null {
   const selection = selectDiffFiles(run.target, run.flags.diff!);
   if (selection.files.length === 0) {
-    printEmptyDiff(run, selection);
-    return null;
+    return {
+      opts: { ...run.flags.opts, onlyFiles: [], allowEmpty: true, skipExternal: true },
+      scope: { mode: selection.mode, files: 0 },
+      emptySelection: selection,
+    };
   }
   return {
     opts: {
@@ -89,7 +94,7 @@ async function analyzeScoped(run: AnalyzeRun, scoped: ScopedOptions): Promise<An
   const result = await analyzeRoot(run.target, scoped.opts);
   if (scoped.scope) {
     result.scope = scoped.scope;
-    await markPreExistingBypass(result, loadConfig(result.root));
+    await applyDiffPasses(result, loadConfig(result.root));
   }
   if (run.flags.baseline) applyBaselineFlag(result, run.flags);
   return result;
@@ -143,7 +148,14 @@ export async function runAnalyzeLikeCmd(
   const run: AnalyzeRun = { cmd, target, flags };
   const scoped = scopedOptions(run);
   if (!scoped) return 0;
-  return reportAnalysis(run, await analyzeScoped(run, scoped));
+  const result = await analyzeScoped(run, scoped);
+  // An empty diff that produced nothing (no deleted test files either)
+  // keeps the long-standing "nothing to check" answer.
+  if (scoped.emptySelection && result.files.length === 0) {
+    printEmptyDiff(run, scoped.emptySelection);
+    return 0;
+  }
+  return reportAnalysis(run, result);
 }
 
 function writeBaselineFile(result: AnalysisResult, out: string): Baseline {
@@ -162,6 +174,26 @@ function printBaselineWritten(out: string, baseline: Baseline): void {
   );
 }
 
+/**
+ * The result a baseline records. With a diff scope it is the scoped
+ * pipeline, so diff-only findings (a new suppression, a test weakening)
+ * can be accepted into a baseline exactly like full-tree debt; without
+ * one it is the whole tree.
+ */
+async function baselineResult(target: string, flags: CliFlags): Promise<AnalysisResult> {
+  if (!flags.diff) return analyzeRoot(target, flags.opts);
+  const selection = selectDiffFiles(target, flags.diff);
+  const result = await analyzeRoot(target, {
+    ...flags.opts,
+    onlyFiles: selection.files,
+    fileContents: selection.contents,
+    allowEmpty: true,
+  });
+  result.scope = { mode: selection.mode, files: selection.files.length };
+  await applyDiffPasses(result, loadConfig(result.root));
+  return result;
+}
+
 /** Record the tree's existing debt as a baseline, refusing to overwrite one. */
 export async function runBaselineCmd(
   target: string | undefined,
@@ -171,7 +203,7 @@ export async function runBaselineCmd(
   if (isMissingPath(target)) return 2;
   const invalid = configErrorExit(target);
   if (invalid !== null) return invalid;
-  const result = await analyzeRoot(target, flags.opts);
+  const result = await baselineResult(target, flags);
   const out = baselinePath(result.root, flagVal(args, "--output"));
   if (fs.existsSync(out) && !args.includes("--force")) {
     console.error(

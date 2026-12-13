@@ -223,7 +223,7 @@ const ALL_KINDS: FindingKind[] = [
   "missing_docstring", "dead_code", "god_class", "deep_hierarchy",
   "long_function", "many_params", "flag_argument", "commented_out_code",
   "redundant_comment", "poor_name", "missing_doc_comment", "unexplained_complexity", "complexity_regression",
-  "suppression", "skipped_test",
+  "suppression", "skipped_test", "test_weakening",
 ];
 
 function countFindings(files: FileResult[]): Record<FindingKind, number> {

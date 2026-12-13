@@ -138,16 +138,39 @@ function indexBlobIds(repoRoot: string): Map<string, string> {
   return out;
 }
 
-/** Exact bytes of one index blob, or null when it cannot be read. */
-function readBlob(repoRoot: string, id: string): Buffer | null {
+/**
+ * Exact bytes of one git object named by `spec` (`HEAD:path`, `:path`
+ * for the index, or a raw blob id), or null when it cannot be read. The
+ * one blob reader every diff pass shares.
+ */
+export function readGitBlob(repoRoot: string, spec: string): Buffer | null {
   try {
-    return execFileSync("git", ["-C", repoRoot, "cat-file", "blob", id], {
+    return execFileSync("git", ["-C", repoRoot, "cat-file", "blob", spec], {
       timeout: 60_000,
       maxBuffer: 64 * 1024 * 1024,
     });
   } catch {
     return null;
   }
+}
+
+/** Exact bytes of one index blob, or null when it cannot be read. */
+function readBlob(repoRoot: string, id: string): Buffer | null {
+  return readGitBlob(repoRoot, id);
+}
+
+/**
+ * The repo root a diff-scoped pass should work against, or null when
+ * the pass does not apply: full-tree run, or a target outside git.
+ */
+export function diffRepoRoot(result: { root: string; scope?: unknown }): string | null {
+  if (!result.scope) return null;
+  return gitTopLevel(result.root);
+}
+
+/** Repo-relative posix path of a result file (result labels are relative to the analysis root). */
+export function repoRelativePath(repoRoot: string, root: string, label: string): string {
+  return path.relative(repoRoot, path.join(root, label)).split(path.sep).join("/");
 }
 
 /**

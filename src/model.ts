@@ -87,7 +87,8 @@ export type FindingKind =
   | "unexplained_complexity"
   | "complexity_regression"
   | "suppression"
-  | "skipped_test";
+  | "skipped_test"
+  | "test_weakening";
 
 /** Finding severity level. */
 export type Severity = "info" | "warning" | "fail";
@@ -229,7 +230,8 @@ export type CheckKind =
   | "empty_catch"
   | "placeholder_return"
   | "suppression"
-  | "skipped_test";
+  | "skipped_test"
+  | "test_weakening";
 
 /** A per-kind check setting: a severity to report at, or "off" to silence the kind. */
 export type CheckSetting = Severity | "off";

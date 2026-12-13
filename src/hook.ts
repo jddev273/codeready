@@ -7,7 +7,8 @@ import * as path from "path";
 import { execFile } from "child_process";
 import { analyzeRoot } from "./engine";
 import { selectDiffFiles, gitTopLevel } from "./git/changed";
-import { markPreExistingBypass } from "./git/headBypass";
+import { applyDiffPasses } from "./git/diffPasses";
+import { applyTestWeakening } from "./git/testWeakening";
 import { applyBaseline, baselineGate, loadBaseline, DEFAULT_BASELINE } from "./baseline";
 import { gateForRepo } from "./output";
 import { AnalysisResult, CodeReadyConfig, Finding, HookCommandConfig } from "./model";
@@ -47,10 +48,14 @@ function blockingFindings(result: AnalysisResult): Finding[] {
         f.kind === "stub" ||
         f.kind === "parse_error" ||
         f.kind === "no_analyzable_files" ||
-        // A new suppression or skipped test in the changed files is a
-        // turn-local bypass: it blocks at warning severity, not just fail.
-        // One already at HEAD is inherited, not new: reported, never blocking.
-        ((f.kind === "suppression" || f.kind === "skipped_test") && f.severity !== "info" && !f.preExisting) ||
+        // A new suppression, skipped test or test weakening in the changed
+        // files is a turn-local bypass: it blocks at warning severity, not
+        // just fail. One already at HEAD is inherited, not new: reported,
+        // never blocking. Test weakening is computed from the diff itself,
+        // so it is new by construction.
+        ((f.kind === "suppression" || f.kind === "skipped_test" || f.kind === "test_weakening") &&
+          f.severity !== "info" &&
+          !f.preExisting) ||
         (f.severity === "fail" && f.evidence !== "lore")
     );
 }
@@ -117,11 +122,29 @@ function reasonText(result: AnalysisResult, findings: Finding[]): string {
   );
 }
 
+/**
+ * The empty-diff case: no files remain to analyze, but a change can
+ * still delete a test file outright, and that deletion is gateable on
+ * its own. Run the test-weakening pass over an empty result; only its
+ * findings make this anything but a clean diff.
+ */
+async function emptyDiffResult(absRoot: string, mode: "changed" | "staged"): Promise<AnalysisResult | null> {
+  const empty = await analyzeRoot(absRoot, {
+    onlyFiles: [],
+    allowEmpty: true,
+    hookProfile: true,
+    skipExternal: true,
+  });
+  empty.scope = { mode, files: 0 };
+  await applyTestWeakening(empty, loadConfig(absRoot), gitTopLevel(absRoot)!);
+  return empty.files.length > 0 ? empty : null;
+}
+
 async function diffGateResult(platform: HookPlatform, absRoot: string): Promise<AnalysisResult | null> {
   // A commit is judged on what it stages; an agent turn on everything it
   // touched, staged or not, because agents rarely stage their own work.
   const selection = selectDiffFiles(absRoot, platform === "pre-commit" ? "staged" : "changed");
-  if (selection.files.length === 0) return null; // clean diff: nothing to gate
+  if (selection.files.length === 0) return emptyDiffResult(absRoot, selection.mode);
   const result = await analyzeRoot(absRoot, {
     onlyFiles: selection.files,
     fileContents: selection.contents,
@@ -129,7 +152,7 @@ async function diffGateResult(platform: HookPlatform, absRoot: string): Promise<
     hookProfile: true,
   });
   result.scope = { mode: selection.mode, files: selection.files.length };
-  await markPreExistingBypass(result, loadConfig(absRoot));
+  await applyDiffPasses(result, loadConfig(absRoot));
   return result;
 }
 
