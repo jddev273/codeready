@@ -110,7 +110,7 @@ coupling already answers the practical question.
 ## Clean Code checks (evidence tier `[lore]`)
 
 Rule-of-thumb heuristics in the tradition of Robert C. Martin's *Clean Code*
-(2008), honestly scoped to what static analysis can detect — no guessing at
+(2008), scoped to what static analysis can detect — no guessing at
 intent:
 
 - **long_function** — warn > 20 LOC, high-line > 40 (`[lore]` findings warn

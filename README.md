@@ -394,7 +394,7 @@ clean-code check catalog are in [docs/reference.md](docs/reference.md).
 Hook and CI setup details live in
 [docs/integrations.md](docs/integrations.md).
 
-## Limits (honest)
+## Limits
 
 - Won't judge architecture, naming, or correctness.
 - `unused_function` is a heuristic. Framework-wired entry points (decorated

@@ -103,7 +103,7 @@ A clean diff exits 0 and says so. Outside a git repository the command
 fails with a plain explanation instead of silently checking everything.
 Before the first commit, `--changed` still works: everything is new.
 
-One honest limit: a diff-scoped run analyzes the changed files as a set, so
+One limit: a diff-scoped run analyzes the changed files as a set, so
 cross-file passes such as duplication and coupling only see that set. Run
 the full tree in CI.
 
