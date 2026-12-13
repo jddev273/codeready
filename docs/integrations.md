@@ -17,10 +17,12 @@ twice changes nothing the second time.
 Every agent hook runs the same gate: `codeready hook <platform> .` checks
 the files changed in the working tree (staged files for pre-commit) and
 applies `.codeready-baseline.json` when one exists. A hook blocks on
-failures — stubs, parse errors and fail-severity findings — and on
-warning-level findings that are themselves attempts to dodge the gate: a
-new suppression comment, a newly skipped test, or a test weakened by the
-change, all in the changed files.
+failures the change introduces — new stubs, new parse failures and
+fail-severity findings — and on warning-level findings that are
+themselves attempts to dodge the gate: a new suppression comment, a
+newly skipped test, or a test weakened by the change, all in the changed
+files. Findings that already existed at HEAD are reported but do not
+block: the hook judges the change, not the file's history.
 Other warnings do not block a turn. A clean diff passes instantly.
 
 ## What blocks and what only advises
@@ -110,6 +112,14 @@ are ignored, and a target below the repository root only sees its own files.
 A clean diff exits 0 and says so. Outside a git repository the command
 fails with a plain explanation instead of silently checking everything.
 Before the first commit, `--changed` still works: everything is new.
+
+The gate in a diff-scoped run is new-only, for hooks and the CLI alike:
+findings that already existed at HEAD are reported (marked `preExisting`
+in JSON) but do not gate, and complexity gates only on a function that
+is new, crosses a threshold in this change, or grows while already over
+one. The reported readiness still counts inherited findings; the gate's
+readiness term does not. The full rules are in
+[reference.md](reference.md#new-only-gating-in-diff-scoped-runs).
 
 One limit: a diff-scoped run analyzes the changed files as a set, so
 cross-file passes such as duplication and coupling only see that set. Run

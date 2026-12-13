@@ -98,6 +98,20 @@ Make it automatic with a Stop hook — one command writes the configuration:
 codeready init . --claude
 ```
 
+On an existing repository, record the current tree first, then install
+the hook — the baselined workflow:
+
+```sh
+codeready baseline .           # accept what is already there, once
+codeready init . --claude      # then install the hook
+```
+
+The hook judges the change, not the file's history: findings that
+already existed at HEAD are reported but do not block, and complexity
+blocks only when a change pushes a function over a threshold or makes
+an already-over-threshold function worse. The baseline remains the
+ratchet for full audits and CI, where the whole tree is judged.
+
 That creates `.claude/settings.json` with this hook (existing configuration
 is merged, never overwritten):
 
@@ -267,7 +281,10 @@ still runs, and an unexpected pass is reported).
 In a diff-scoped run — the hook case — a new warning-level suppression or
 skipped test blocks the turn like a failure, and so does a test weakened
 by the change itself. A change does not get to opt
-out of the gate that caught it.
+out of the gate that caught it. The same new-only rule covers the rest
+of the gate in a diff-scoped run: a stub, marker, parse failure or
+over-threshold function that already existed at HEAD is reported but
+does not block — only what the change adds, or makes worse, does.
 
 Findings feed a per-file readiness score; reports print the worst file's
 readiness next to the headline number, because a repo-level average can

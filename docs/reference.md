@@ -164,10 +164,13 @@ build when the error disappears, so it cannot silently rot), and
 `pytest.mark.xfail` is not flagged (the test still runs, and an unexpected
 pass is reported).
 
-In a diff-scoped run — the hook case — a non-info suppression or
+In a diff-scoped run — the hook case — a new non-info suppression or
 skipped-test finding fails the gate outright: it blocks the turn even
 though it is only warning severity, and a new test-weakening finding
-does the same. In a full run the first two kinds count at their severity
+does the same. One that already existed at HEAD is inherited, not new:
+it is reported and never blocks (see
+[New-only gating in diff-scoped runs](#new-only-gating-in-diff-scoped-runs)).
+In a full run the first two kinds count at their severity
 like any other finding. All three kinds accept the usual per-kind
 config (`checks` severity or `"off"`, `exclude` path globs).
 
@@ -246,6 +249,55 @@ test moved with it; chai-style `expect(x).to.equal(y)` chains are
 counted at neutral strength, with their gradations unmodelled; a plain
 Go conditional (`if got != want`) counts only when it reports through
 `t.Error` / `t.Errorf` and kin.
+
+## Parse failures and partial parses
+
+A file whose tree carries error nodes is not automatically a parse
+failure. The finding fails only when the parse is not substantially
+usable: more than half of the file's bytes sit inside error nodes, or
+the file yielded no functions and no classes at all. Below that line
+the parse is partial — the structure was extracted, and the error is
+confined to a region the bundled grammar cannot read (a `const`
+declaration inside a PHP enum is the known case: the shipped
+tree-sitter-php grammar predates that construct, so the error node
+runs from the first enum constant to the end of the enum) — and the
+finding is a warning that names the affected share of the file.
+Findings and metrics for the affected region may be missing either
+way; the severity records how much of the file was understood.
+
+## New-only gating in diff-scoped runs
+
+A diff-scoped run (the hooks, `analyze`/`audit --changed` and
+`--staged`) reports everything it finds in the changed files, but its
+gate judges only what the change adds or makes worse. The HEAD version
+of each changed file is analyzed with the same pipeline, and the two
+results are compared:
+
+- **Findings.** stub, satd, empty_catch, placeholder_return,
+  parse_error, suppression and skipped_test findings are matched
+  against HEAD by the baseline identity (kind, file, enclosing
+  function, source, normalized message — no line numbers), as a
+  multiset: two identical findings at HEAD excuse two in the change,
+  not three. A matched finding is marked `preExisting` in JSON output
+  and never gates. test_weakening needs no matching — it is computed
+  from the diff itself, so it is new by construction.
+- **Complexity.** A function is matched to its HEAD counterpart by
+  file, name and ordinal among same-named functions in the file (a
+  renamed function counts as new). It gates only when it is new, or
+  when a metric increased and its gate level did not improve: crossing
+  a warn/fail threshold by growing gates, and growing while already
+  past the fail threshold gates (worsened). A function already over a
+  threshold at HEAD whose metrics are unchanged or lower does not
+  gate, and neither does one whose overall level improved.
+- **Readiness.** The reported score is computed exactly as in a full
+  run — inherited findings count in it. The audit gate's readiness
+  term, however, is computed from the non-preExisting findings only,
+  so a diff whose findings are all inherited passes the gate while
+  still printing the readiness those findings produce.
+
+Full-tree runs are unaffected: there is no HEAD comparison, and every
+finding gates at its severity as before. Before the first commit there
+is no HEAD, so everything counts as new.
 
 ## Configuration: the tuning surface
 
