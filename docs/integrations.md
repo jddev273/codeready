@@ -17,9 +17,10 @@ twice changes nothing the second time.
 Every agent hook runs the same gate: `codeready hook <platform> .` checks
 the files changed in the working tree (staged files for pre-commit) and
 applies `.codeready-baseline.json` when one exists. A hook blocks on
-failures — stubs, parse errors and fail-severity findings — and on two
+failures — stubs, parse errors and fail-severity findings — and on
 warning-level findings that are themselves attempts to dodge the gate: a
-new suppression comment or a newly skipped test in the changed files.
+new suppression comment, a newly skipped test, or a test weakened by the
+change, all in the changed files.
 Other warnings do not block a turn. A clean diff passes instantly.
 
 ## What blocks and what only advises

@@ -155,6 +155,9 @@ words in prose, string literals and documentation examples never fire.
   `context` / `specify` / `suite` aliases), `xit` / `xdescribe` / `xtest`,
   and the Python decorators `pytest.mark.skip`, `pytest.mark.skipif`,
   `unittest.skip`, `unittest.skipIf`, `unittest.skipUnless`. Warning.
+- **test_weakening** — the tests themselves, tampered with by the change
+  under review: a test deleted, emptied, or weakened against HEAD.
+  Diff-scoped only, and covered in its own section below.
 
 Two deliberate non-goals: `@ts-expect-error` is not flagged (it fails the
 build when the error disappears, so it cannot silently rot), and
@@ -163,9 +166,86 @@ pass is reported).
 
 In a diff-scoped run — the hook case — a non-info suppression or
 skipped-test finding fails the gate outright: it blocks the turn even
-though it is only warning severity. In a full run both kinds count at
-their severity like any other finding. Both kinds accept the usual
-per-kind config (`checks` severity or `"off"`, `exclude` path globs).
+though it is only warning severity, and a new test-weakening finding
+does the same. In a full run the first two kinds count at their severity
+like any other finding. All three kinds accept the usual per-kind
+config (`checks` severity or `"off"`, `exclude` path globs).
+
+## Test weakening (diff-scoped only)
+
+Where suppression and skipped_test judge one version of a file,
+test_weakening compares two: the test file at HEAD and the test file in
+the change. The kind exists only relative to HEAD, so full-tree runs
+never report it, and a test that was already weak at HEAD and is
+untouched by the change produces nothing. Coverage is Jest/Vitest
+(JS/TS), pytest/unittest (Python), and Go's `testing` with testify;
+other languages are not covered yet. Test files are recognized by path
+convention: a `test`, `tests`, `__tests__`, `spec` or `specs` directory
+segment, or a basename shaped like `*.test.*`, `*.spec.*`, `test_*.py`,
+`*_test.py`, `*_test.go` or `*Test.java`. Snapshot (`.snap`) files are
+excluded entirely — their content is generated, and churning it is not
+tampering.
+
+Five forms. All are warnings except the last:
+
+- **deleted test** — a test case present at HEAD is absent from the
+  changed file.
+- **deleted test file** — a whole test file removed by the change,
+  including when the deletion is the change's only edit.
+- **emptied test** — the test still exists but lost every assertion it
+  had at HEAD.
+- **weakened assertion** — within one test, stronger assertions were
+  traded for weaker ones, or a strong assertion was dropped with no
+  replacement.
+- **net assertion loss** — the file's assertion total dropped by 3 or
+  more and by at least a quarter, with no single test accounting for
+  the loss. Info severity: a catch-net, never a gate failure on its own.
+
+Assertion strength is a per-framework table. Strength 3 pins a value
+down; 2 checks a property of it; 1 only asks that something exists or
+is truthy:
+
+| Strength | Jest/Vitest | pytest / unittest | Go (testify) |
+|---|---|---|---|
+| 3 | `toBe`, `toEqual`, `toStrictEqual`, `toHaveLength`, `toContainEqual` | `assert a == b` (any comparison), `assertEqual` and the exact-equality family | `Equal`, `EqualValues`, `ElementsMatch`, `Len`, `EqualError` |
+| 2 | `toThrow`, `toMatchObject`, `toHaveProperty`, `toContain`, range and call-count matchers | `assert a is not None`, `assertIn`, `assertGreater`, `assertRaises`, `pytest.raises` | `Error`, `Contains`, `Greater`, `IsType`, `Nil`, `t.Errorf` and kin |
+| 1 | `toBeTruthy`, `toBeFalsy`, `toBeDefined` | `assert x` (truthiness), `assertTrue`, `assertFalse`, `assertIsNotNone` | `True`, `False`, `NotNil`, `NotEmpty` |
+
+A form the table does not name counts as strength 2 — neutral: it
+cannot be the strong side or the weak side of a weakening on its own.
+A weakening fires when a test's strength-1 count rises while its
+strength-2-or-better count falls (a substitution), or when a strength-3
+assertion disappears and the test's assertion total falls with it (a
+drop).
+
+What does not fire — the heuristics that keep legitimate refactors
+quiet:
+
+- **Renames.** A test that disappears under one name and appears under
+  another in the same file, with an identical assertion multiset, is a
+  rename. The multiset needs at least two assertions, or one of
+  strength 2 or better, so trivial one-assertion tests cannot absorb
+  each other.
+- **Moves.** A test that appears in another file changed by the same
+  diff, with the same name and the same assertions, is a move. A
+  deleted test file whose tests all moved is not a deletion.
+- **Helper extraction.** Assertions moved into a helper in the same
+  file do not fire the emptied rule: either the file's assertion total
+  did not drop, or the test newly calls a helper whose own assertions
+  grew. The weakened rules accept only the helper-call evidence — a
+  form swap keeps file totals level, so totals prove nothing there.
+- **Tables and loops.** A test whose body gains a loop or a table form
+  (`it.each`, `pytest.mark.parametrize`, a Go range over cases) is
+  exempt from the emptied and weakened rules: the cases live in the
+  table now, and per-test counts stop meaning anything.
+
+Boundaries, stated plainly: Go subtests (`t.Run`) fold into their
+parent test rather than counting as separate cases; an assertion moved
+to a helper in a *different* file is seen as a loss unless the whole
+test moved with it; chai-style `expect(x).to.equal(y)` chains are
+counted at neutral strength, with their gradations unmodelled; a plain
+Go conditional (`if got != want`) counts only when it reports through
+`t.Error` / `t.Errorf` and kin.
 
 ## Configuration: the tuning surface
 
@@ -173,8 +253,9 @@ Everything a project can tune lives in `codeready.json`; an unconfigured
 install keeps the defaults described in this document. The newer keys:
 
 - **`checks`** — per-kind severity (`"info"`, `"warning"`, `"fail"`) or
-  `"off"` for the six completeness-layer kinds: `stub`, `satd`,
-  `empty_catch`, `placeholder_return`, `suppression`, `skipped_test`. A
+  `"off"` for the seven completeness-layer kinds: `stub`, `satd`,
+  `empty_catch`, `placeholder_return`, `suppression`, `skipped_test`,
+  `test_weakening`. A
   severity override changes the reported severity and how the `analyze`
   gate treats the kind. `"off"` silences the kind entirely, score
   included; the stricter `audit` keeps its own rule for stubs — a stub

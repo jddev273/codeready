@@ -252,6 +252,7 @@ stop: a check for work that was left unfinished.
 - **placeholder_return** — `return {}` / `return []` in non-trivial functions, and any function whose only statement returns an empty literal (`[]`, `{}`, `null`, `""`, …)
 - **suppression** — comments that silence the checkers themselves: `noqa`, `type: ignore`, `pylint: disable`, `@ts-ignore`, `eslint-disable`. One that names the rule it silences is reported as info; a blanket one is a warning
 - **skipped_test** — tests disabled instead of fixed: `it.skip`, `describe.skip`, `xit`, `@pytest.mark.skip`, `unittest.skip` and their kin
+- **test_weakening** — the tests themselves tampered with by the change under review: a test case or test file deleted, a test emptied of its assertions, or a strict matcher traded for a weaker one (`toEqual` → `toBeTruthy`, `assertEqual` → `assertTrue`). Diff-scoped only — the change is compared against HEAD, so state it inherited never fires
 
 Deliberate no-ops are respected, not flagged — but the comment has to say
 so: an explicit marker ("deliberately empty", "deliberate no-op") exempts
@@ -264,7 +265,8 @@ disappears, so it cannot rot silently) and `pytest.mark.xfail` (the test
 still runs, and an unexpected pass is reported).
 
 In a diff-scoped run — the hook case — a new warning-level suppression or
-skipped test blocks the turn like a failure. A change does not get to opt
+skipped test blocks the turn like a failure, and so does a test weakened
+by the change itself. A change does not get to opt
 out of the gate that caught it.
 
 Findings feed a per-file readiness score; reports print the worst file's
@@ -340,7 +342,7 @@ that needs to deviate does it deliberately, in the same `codeready.json`:
 
 - **`checks`** sets a severity (or `"off"`) per completeness kind
   (`stub`, `satd`, `empty_catch`, `placeholder_return`, `suppression`,
-  `skipped_test`), for projects whose rules differ.
+  `skipped_test`, `test_weakening`), for projects whose rules differ.
 - **`complexity`** and **`readiness.warnBelow`** move the gate thresholds;
   **`satdAllow`** is a regex for SATD markers that never fire, such as
   ticket-keyed TODOs; **`exclude`** silences a kind under path globs.
