@@ -4,6 +4,7 @@ import {
   FileResult,
   Finding,
   FunctionMetrics,
+  functionComplexityKey,
   GateVerdict,
   CodeReadyConfig,
   ToolMode,
@@ -37,9 +38,57 @@ function nativeFindingVerdict(x: Finding): GateVerdict {
 
 const DEFAULT_THRESHOLDS: ComplexityThresholds = complexityThresholds({});
 
+/** Gate level of a complexity pair: 0 pass, 1 warning, 2 fail. */
+function complexityLevel(cyclomatic: number, cognitive: number, t: ComplexityThresholds): 0 | 1 | 2 {
+  if (cyclomatic > t.cyclomaticFail || cognitive > t.cognitiveFail) return 2;
+  return cyclomatic > t.cyclomaticWarn || cognitive > t.cognitiveWarn ? 1 : 0;
+}
+
+function levelVerdict(level: 0 | 1 | 2): GateVerdict {
+  return level === 2 ? "fail" : level === 1 ? "warning" : "pass";
+}
+
 function functionGateVerdict(fn: FunctionMetrics, t: ComplexityThresholds = DEFAULT_THRESHOLDS): GateVerdict {
-  if (fn.cyclomatic > t.cyclomaticFail || fn.cognitive > t.cognitiveFail) return "fail";
-  return fn.cyclomatic > t.cyclomaticWarn || fn.cognitive > t.cognitiveWarn ? "warning" : "pass";
+  return levelVerdict(complexityLevel(fn.cyclomatic, fn.cognitive, t));
+}
+
+/**
+ * New-only complexity verdict for diff-scoped runs, comparing one
+ * function against its HEAD counterpart. A function gates only when it
+ * is new, or when a metric increased and its gate level did not improve:
+ * crossing a threshold by growing gates, growing while already past the
+ * fail threshold gates (worsened), and a function already over a
+ * threshold at HEAD whose metrics are unchanged or lower does not gate
+ * at all — the change did not make it worse.
+ */
+export function scopedFunctionVerdict(
+  fn: FunctionMetrics,
+  head: { cyclomatic: number; cognitive: number } | undefined,
+  t: ComplexityThresholds = DEFAULT_THRESHOLDS
+): GateVerdict {
+  const cur = complexityLevel(fn.cyclomatic, fn.cognitive, t);
+  if (cur === 0) return "pass";
+  if (!head) return levelVerdict(cur);
+  if (fn.cyclomatic <= head.cyclomatic && fn.cognitive <= head.cognitive) return "pass";
+  return cur < complexityLevel(head.cyclomatic, head.cognitive, t) ? "pass" : levelVerdict(cur);
+}
+
+/**
+ * Functions that fail the complexity gate in this result — under the
+ * new-only rules when the run is diff-scoped and HEAD complexity was
+ * recorded, under the raw thresholds otherwise. The hook lists these in
+ * its block reason; the verdict paths below judge by the same rules.
+ */
+export function complexityGateFailures(r: AnalysisResult, t: ComplexityThresholds): FunctionMetrics[] {
+  const head = r.scope ? r.headComplexity : undefined;
+  const failures = r.files.flatMap((f) =>
+    f.functions.filter((fn) =>
+      head
+        ? scopedFunctionVerdict(fn, head[functionComplexityKey(f.file, f.functions, fn)], t) === "fail"
+        : functionGateVerdict(fn, t) === "fail"
+    )
+  );
+  return failures.sort((a, b) => b.cyclomatic + b.cognitive - (a.cyclomatic + a.cognitive));
 }
 
 /** Combine per-item verdicts into one: any fail fails fast, warnings accumulate, else pass. */
@@ -53,11 +102,27 @@ export function combineVerdicts<T>(items: Iterable<T>, judge: (item: T) => GateV
   return verdict;
 }
 
-/** Evaluate the pass/warning/fail gate verdict for a single file. */
-export function gateForFile(f: FileResult, t: ComplexityThresholds = DEFAULT_THRESHOLDS): GateVerdict {
-  const fromFunctions = combineVerdicts(f.functions, (fn) => functionGateVerdict(fn, t));
+/**
+ * Evaluate the pass/warning/fail gate verdict for a single file. A
+ * finding marked preExisting never gates (the mark exists only in
+ * diff-scoped runs, where the gate judges the change, not the file's
+ * history). When HEAD complexity is supplied, functions are judged by
+ * the new-only rules instead of the raw thresholds.
+ */
+export function gateForFile(
+  f: FileResult,
+  t: ComplexityThresholds = DEFAULT_THRESHOLDS,
+  head?: Record<string, { cyclomatic: number; cognitive: number }>
+): GateVerdict {
+  const fromFunctions = combineVerdicts(f.functions, (fn) =>
+    head
+      ? scopedFunctionVerdict(fn, head[functionComplexityKey(f.file, f.functions, fn)], t)
+      : functionGateVerdict(fn, t)
+  );
   if (fromFunctions === "fail") return "fail";
-  const fromFindings = combineVerdicts(f.findings, nativeFindingVerdict);
+  const fromFindings = combineVerdicts(f.findings, (x) =>
+    x.preExisting ? "pass" : nativeFindingVerdict(x)
+  );
   if (fromFindings === "fail") return "fail";
   return fromFunctions === "warning" || fromFindings === "warning" ? "warning" : "pass";
 }
@@ -83,14 +148,63 @@ export function bypassGateFailure(r: AnalysisResult): boolean {
   );
 }
 
+/** A parse failure anywhere in the run (partial parses warn instead of failing, and never reach this check). */
+function hasParseFailure(r: AnalysisResult): boolean {
+  return r.files.some((f) =>
+    f.findings.some((x) => x.kind === "parse_error" && x.severity === "fail")
+  );
+}
+
+/**
+ * Gate readiness for a diff-scoped run: the reported readiness stays as
+ * computed, but the gate recomputes it from the findings the change
+ * actually added — the same per-file formula, counting only findings
+ * not marked preExisting, LOC-weighted like the summary.
+ */
+function scopedGateReadiness(r: AnalysisResult): number {
+  let loc = 0;
+  let sum = 0;
+  for (const f of r.files) {
+    const count = (kind: string) =>
+      f.findings.filter((x) => x.kind === kind && !x.preExisting).length;
+    const readiness = Math.max(
+      0,
+      100 - 12 * count("stub") - 4 * count("satd") - 6 * count("empty_catch") - 4 * count("placeholder_return")
+    );
+    loc += f.loc;
+    sum += readiness * f.loc;
+  }
+  return loc ? Math.round(sum / loc) : r.summary.readiness;
+}
+
+/** The audit gate for a diff-scoped run: only what the change added can fail it. */
+function scopedAuditGate(r: AnalysisResult, cfg: CodeReadyConfig): GateVerdict {
+  const blocking = r.files.some((f) =>
+    f.findings.some(
+      (x) =>
+        !x.preExisting &&
+        (x.kind === "stub" ||
+          x.kind === "no_analyzable_files" ||
+          (x.kind === "parse_error" && x.severity === "fail"))
+    )
+  );
+  if (blocking) return "fail";
+  if (bypassGateFailure(r)) return "fail";
+  return scopedGateReadiness(r) < readinessWarnBelow(cfg) ? "warning" : "pass";
+}
+
 /**
  * The audit gate, shared by the CLI and the MCP server so the two can
  * never drift: unfinished or unanalyzable code fails, a new bypass in a
  * diff-scoped run fails, readiness below the config threshold warns.
+ * Diff-scoped runs gate on the change alone: findings that already
+ * existed at HEAD are reported (and count in the printed readiness)
+ * but cannot fail or warn the run.
  */
 export function auditGate(r: AnalysisResult, cfg: CodeReadyConfig): GateVerdict {
+  if (r.scope) return scopedAuditGate(r, cfg);
   const fc = r.summary.findings;
-  if (fc.stub > 0 || fc.parse_error > 0 || fc.no_analyzable_files > 0) return "fail";
+  if (fc.stub > 0 || hasParseFailure(r) || fc.no_analyzable_files > 0) return "fail";
   if (bypassGateFailure(r)) return "fail";
   return r.summary.readiness < readinessWarnBelow(cfg) ? "warning" : "pass";
 }
@@ -128,7 +242,8 @@ export function gateForRepo(
 ): GateVerdict {
   const cfg = config ?? loadConfig(r.root);
   const thresholds = complexityThresholds(cfg);
-  const byFile = combineVerdicts(r.files, (f) => gateForFile(f, thresholds));
+  const head = r.scope ? r.headComplexity : undefined;
+  const byFile = combineVerdicts(r.files, (f) => gateForFile(f, thresholds, head));
   if (byFile === "fail") return "fail";
   if (bypassGateFailure(r)) return "fail";
   const ext = gateForExternal(r, task, cfg);

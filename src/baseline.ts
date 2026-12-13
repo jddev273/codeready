@@ -213,11 +213,12 @@ export function applyBaseline(result: AnalysisResult, baseline: Baseline, config
 /** Unfinished or unanalyzable code blocks whatever severity it was filed at. */
 const ALWAYS_FAIL: ReadonlySet<Finding["kind"]> = new Set([
   "stub",
-  "parse_error",
   "no_analyzable_files",
 ]);
 
 function findingVerdict(f: Finding): GateVerdict {
+  // A partial parse (warning severity) warns; only a parse failure fails.
+  if (f.kind === "parse_error") return f.severity === "fail" ? "fail" : "warning";
   if (ALWAYS_FAIL.has(f.kind)) return "fail";
   // Lore-tier rules are rules of thumb, so their fails only ever warn.
   if (f.severity === "fail" && f.evidence !== "lore") return "fail";

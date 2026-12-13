@@ -29,7 +29,7 @@ import {
   tokensForTree,
 } from "./postPasses";
 import { Token } from "./metrics/duplication";
-import { LangAdapter, SyntaxTree } from "./languages/adapter";
+import { LangAdapter, SyntaxNode, SyntaxTree } from "./languages/adapter";
 
 export const VERSION = "0.5.0";
 
@@ -160,17 +160,70 @@ function treeHasError(tree: SyntaxTree): boolean {
   return typeof h === "function" ? h.call(tree.rootNode) : !!h;
 }
 
-function parseErrorFinding(rel: string, tree: SyntaxTree): Finding {
-  const errors = tree.rootNode.descendantsOfType("ERROR");
+/**
+ * Above this share of a file's bytes inside ERROR nodes — a majority of
+ * it unread — the parse is a failure: too little of the file was
+ * understood to trust anything in it. Below it the parse is partial —
+ * the tree yielded the file's structure and the error is confined to a
+ * region the bundled grammar cannot read (for example a `const`
+ * declaration inside a PHP enum, which the shipped tree-sitter-php
+ * grammar predates; the error node then runs from the first enum
+ * constant to the end of the enum, however large a share of a small
+ * file that is) — so the finding warns instead of failing, and names
+ * the affected share. A file that yields no functions and no classes
+ * at all fails at any coverage: nothing was extracted, so there is
+ * nothing to be partial about.
+ */
+export const PARSE_FAIL_COVERAGE = 0.5;
+
+/** Outermost ERROR nodes in document order (nested ones are not double-counted). */
+function outermostErrors(tree: SyntaxTree): SyntaxNode[] {
+  const out: SyntaxNode[] = [];
+  const walk = (node: SyntaxNode): void => {
+    if (node.type === "ERROR") {
+      out.push(node);
+      return;
+    }
+    for (let i = 0; i < node.childCount; i++) walk(node.child(i)!);
+  };
+  walk(tree.rootNode);
+  return out;
+}
+
+/** Share of the source's bytes covered by ERROR nodes. */
+function errorCoverage(tree: SyntaxTree, byteLength: number): number {
+  if (byteLength <= 0) return 0;
+  let covered = 0;
+  for (const e of outermostErrors(tree)) covered += e.endIndex - e.startIndex;
+  return covered / byteLength;
+}
+
+function parseFailureMessage(): string {
+  return "syntax error: file did not parse cleanly — metrics and findings for this file may be incomplete";
+}
+
+function parsePartialMessage(coverage: number): string {
+  return (
+    `syntax error: part of this file did not parse (about ${Math.round(coverage * 100)}% of it) — ` +
+    "metrics and findings for the affected region may be incomplete"
+  );
+}
+
+function parseErrorFinding(ctx: {
+  rel: string;
+  tree: SyntaxTree;
+  failed: boolean;
+  coverage: number;
+}): Finding {
+  const errors = outermostErrors(ctx.tree);
   const pos = errors.length ? errors[0].startPosition : { row: 0, column: 0 };
   return {
     kind: "parse_error",
-    file: rel,
+    file: ctx.rel,
     line: pos.row + 1,
     column: pos.column,
-    message:
-      "syntax error: file did not parse cleanly — metrics and findings for this file may be incomplete",
-    severity: "fail",
+    message: ctx.failed ? parseFailureMessage() : parsePartialMessage(ctx.coverage),
+    severity: ctx.failed ? "fail" : "warning",
     evidence: "strong",
     source: "codeready",
   };
@@ -201,8 +254,36 @@ async function analyzeBatchFile(params: {
   const { absPath, absRoot: root, securityMode } = params;
   const checks = checkOptionsFor(params.config, params.rel);
   const { result, adapter } = await analyzeFileTree({ absPath, root, source, tree, securityMode, checks });
-  finishFileResult({ result, adapter, language, tree, rel: params.rel, checks });
+  finishFileResult({ result, adapter, language, tree, rel: params.rel, checks, source });
   return { result, source, language, tree, tokens: tokensForTree(adapter, tree) };
+}
+
+/**
+ * Analyze one file's exact source text through the per-file pipeline.
+ * The diff passes use this on HEAD versions of changed files: the same
+ * checks, the same config, so the identities it produces are directly
+ * comparable with the current version's. The tree is disposed here —
+ * unlike the batch path, no cross-file pass needs it afterwards.
+ */
+export async function analyzeFileContent(params: {
+  absPath: string;
+  root: string;
+  source: string;
+  config: CodeReadyConfig;
+}): Promise<FileResult> {
+  const { source, language, tree } = await parseContent(params.absPath, Buffer.from(params.source, "utf8"));
+  const rel = toPosixRel(params.root, params.absPath);
+  const checks = checkOptionsFor(params.config, rel);
+  const securityMode = resolveMode("security", undefined, params.config);
+  try {
+    const { result, adapter } = await analyzeFileTree({
+      absPath: params.absPath, root: params.root, source, tree, securityMode, checks,
+    });
+    finishFileResult({ result, adapter, language, tree, rel, checks, source });
+    return result;
+  } finally {
+    tree.delete();
+  }
 }
 
 /** Post-analysis steps for one file: bypass scan, class metrics, parse-error surfacing. */
@@ -213,17 +294,22 @@ function finishFileResult(ctx: {
   tree: SyntaxTree;
   rel: string;
   checks: ReturnType<typeof checkOptionsFor>;
+  source: string;
 }): void {
-  const { result, adapter, language, tree, rel, checks } = ctx;
+  const { result, adapter, language, tree, rel, checks, source } = ctx;
   result.findings.push(...analyzeBypass({ adapter, tree, file: rel, checks }));
   sortFindings(result.findings);
   applyClassPass({ language, tree, result });
-  attachParseError(result, rel, tree);
+  attachParseError({ result, rel, tree, source });
 }
 
-function attachParseError(result: FileResult, rel: string, tree: SyntaxTree): void {
+function attachParseError(ctx: { result: FileResult; rel: string; tree: SyntaxTree; source: string }): void {
+  const { result, rel, tree, source } = ctx;
   if (!treeHasError(tree)) return;
-  result.findings.push(parseErrorFinding(rel, tree));
+  const coverage = errorCoverage(tree, Buffer.byteLength(source));
+  const extracted = result.functions.length + result.classes.length;
+  const failed = coverage > PARSE_FAIL_COVERAGE || extracted === 0;
+  result.findings.push(parseErrorFinding({ rel, tree, failed, coverage }));
   sortFindings(result.findings);
 }
 

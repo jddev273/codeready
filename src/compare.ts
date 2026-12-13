@@ -285,6 +285,14 @@ function buildGateInput(ctx: {
   return { newFindings, resolvedFindings, completenessDelta, gate };
 }
 
+/** Parse failures in the after snapshot (partial parses warn; they are not failures and do not count). */
+function failParseErrors(after: AnalysisResult): number {
+  return after.files.reduce(
+    (n, f) => n + f.findings.filter((x) => x.kind === "parse_error" && x.severity === "fail").length,
+    0
+  );
+}
+
 function evaluateGate(ctx: {
   after: AnalysisResult;
   task: CompareTask;
@@ -297,7 +305,7 @@ function evaluateGate(ctx: {
   return evaluateTaskGate({
     task, after,
     afterMissingRequired: after.summary.findings.missing_required_tool,
-    afterParseErrors: after.summary.findings.parse_error,
+    afterParseErrors: failParseErrors(after),
     afterNoAnalyzable: after.summary.findings.no_analyzable_files,
     newSevereCount: ctx.newSevereCount, ...deltas,
     completenessDelta: ctx.completenessDelta, resolvedCount: ctx.resolvedCount,
