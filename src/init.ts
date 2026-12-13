@@ -2,6 +2,7 @@
 // Existing config is merged, never clobbered; anything unsafe is refused loudly.
 import * as fs from "fs";
 import * as path from "path";
+import { VERSION } from "./engine";
 
 /** Integrations init can write. */
 export type Integration = "claude" | "codex" | "cursor" | "antigravity" | "pre-commit" | "ci";
@@ -195,48 +196,83 @@ function cursorAction(root: string, command: string): InitAction {
   });
 }
 
-function preCommitBlock(command: string): string {
+/**
+ * The local-repo entry as YAML lines, indented to sit inside a `repos:`
+ * list whose items start at `indent`. A pre-commit config is a top-level
+ * map with one `repos:` key; the entry is meaningless (and invalid) on
+ * its own, so generation always emits or joins the whole structure.
+ */
+function preCommitEntry(command: string, indent: string): string {
   return [
-    "- repo: local",
-    "  hooks:",
-    "    - id: codeready",
-    "      name: CodeReady gate (staged files)",
-    `      entry: ${command} hook pre-commit .`,
-    "      language: system",
-    "      pass_filenames: false",
-    "      always_run: true",
+    `${indent}- repo: local`,
+    `${indent}  hooks:`,
+    `${indent}    - id: codeready`,
+    `${indent}      name: CodeReady gate (staged files)`,
+    `${indent}      entry: ${command} hook pre-commit .`,
+    `${indent}      language: system`,
+    `${indent}      pass_filenames: false`,
+    `${indent}      always_run: true`,
     "",
   ].join("\n");
 }
 
-function preCommitAction(root: string, command: string): InitAction {
-  const file = path.join(root, ".pre-commit-config.yaml");
-  const block = preCommitBlock(command);
-  if (!fs.existsSync(file)) {
-    return { integration: "pre-commit", file, action: "write", detail: "created local CodeReady hook", content: block };
-  }
-  return mergePreCommit(file, fs.readFileSync(file, "utf8"), block);
+/** A complete, valid pre-commit config holding only the CodeReady hook. */
+function preCommitConfig(command: string): string {
+  return `repos:\n${preCommitEntry(command, "  ")}`;
 }
 
-function mergePreCommit(file: string, text: string, block: string): InitAction {
+function preCommitAction(root: string, command: string): InitAction {
+  const file = path.join(root, ".pre-commit-config.yaml");
+  if (!fs.existsSync(file)) return writePreCommit(file, command);
+  return mergePreCommit(file, fs.readFileSync(file, "utf8"), command);
+}
+
+/**
+ * The indentation of the existing `repos:` items, or null when the file
+ * has no usable repo list to append to. Appending at the wrong depth (or
+ * into a file with no `repos:` map at all) produces invalid YAML, which
+ * the old append-at-column-0 merge did in both cases; that shape is
+ * refused instead of quietly mangled.
+ */
+function repoListIndent(text: string): string | null {
+  const item = /^([ \t]*)-[ \t]+repo:/m.exec(text);
+  if (item) return item[1];
+  // A bare `repos:` key with no items yet (comments aside) takes the
+  // conventional two-space item indent.
+  if (/^repos:[ \t]*$/m.test(text) && !/^\S/m.test(text.replace(/^repos:[ \t]*$/m, "").trim())) return "  ";
+  return null;
+}
+
+/** The write action for a fresh (or empty) pre-commit config holding only the CodeReady hook. */
+function writePreCommit(file: string, command: string): InitAction {
+  return {
+    integration: "pre-commit",
+    file,
+    action: "write",
+    detail: "created local CodeReady hook",
+    content: preCommitConfig(command),
+  };
+}
+
+function mergePreCommit(file: string, text: string, command: string): InitAction {
   if (text.includes("hook pre-commit") || /id:\s*codeready\b/.test(text)) {
     return { integration: "pre-commit", file, action: "skip", detail: "CodeReady hook already present" };
   }
-  // Appending a repo entry is only safe when the file already is a repo
-  // list; anything else gets refused instead of quietly mangled YAML.
-  if (text.trim() !== "" && !/^\s*-\s/m.test(text)) {
+  if (text.trim() === "") return writePreCommit(file, command);
+  const indent = repoListIndent(text);
+  if (indent === null) {
     return {
       integration: "pre-commit",
       file,
       action: "refuse",
-      detail: "existing file does not look like a pre-commit repo list; add the local hook from docs/integrations.md by hand",
+      detail: "existing file has no top-level repos: list to append to; add the local hook from docs/integrations.md by hand",
     };
   }
-  const joined = text.trim() === "" ? block : `${text.replace(/\n*$/, "\n")}${block}`;
+  const joined = `${text.replace(/\n*$/, "\n")}${preCommitEntry(command, indent)}`;
   return { integration: "pre-commit", file, action: "merge", detail: "appended local CodeReady hook, kept existing repos", content: joined };
 }
 
-/** The workflow init writes, kept as the YAML it is. {{command}} is the gate invocation. */
+/** The workflow init writes, kept as the YAML it is. {{command}} is the gate invocation, {{version}} this tool's release tag. */
 const CI_WORKFLOW = `# CodeReady gate: bad code does not merge.
 # Written by \`codeready init --ci\`. Exit 2 (FAIL) fails the job;
 # exit 1 (WARNING) passes so warnings stay visible without blocking.
@@ -261,7 +297,7 @@ jobs:
           node-version: 24
       - name: Install CodeReady from source
         run: |
-          git clone --depth 1 https://github.com/jddev273/codeready.git /tmp/codeready
+          git clone --depth 1 --branch v{{version}} https://github.com/jddev273/codeready.git /tmp/codeready
           npm --prefix /tmp/codeready ci
           npm --prefix /tmp/codeready run build
       - name: CodeReady audit
@@ -276,8 +312,11 @@ jobs:
 function ciWorkflow(command: string): string {
   // A bare `codeready` is not on the runner PATH; the workflow builds the
   // clone it just made, so the default command points into that clone.
+  // The clone is pinned to this tool's own release tag: an unpinned clone
+  // would let an upstream change alter every generated workflow's gate
+  // without its owner updating anything.
   const run = command === "codeready" ? "node /tmp/codeready/dist/cli.js" : command;
-  return CI_WORKFLOW.split("{{command}}").join(run);
+  return CI_WORKFLOW.split("{{command}}").join(run).split("{{version}}").join(VERSION);
 }
 
 function ciAction(root: string, command: string): InitAction {

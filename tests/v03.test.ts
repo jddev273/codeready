@@ -315,7 +315,7 @@ describe("codeready init", () => {
       permissions: { allow: ["Bash(ls)"] },
       hooks: { Stop: [{ hooks: [{ type: "command", command: "echo mine" }] }] },
     }, null, 2));
-    write(dir, ".pre-commit-config.yaml", "- repo: https://example.com/hooks\n  rev: v1\n  hooks:\n    - id: other\n");
+    write(dir, ".pre-commit-config.yaml", "repos:\n  - repo: https://example.com/hooks\n    rev: v1\n    hooks:\n      - id: other\n");
     const r = cli(["init", dir, "--claude", "--pre-commit"], dir);
     assert.equal(r.code, 0, r.out + r.err);
     const claude = JSON.parse(fs.readFileSync(path.join(dir, ".claude/settings.json"), "utf8"));
