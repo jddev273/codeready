@@ -500,14 +500,14 @@ describe("local binary trust boundary", () => {
 
   it("skippedLocalNoteRuns notes advisory tools only", () => {
     const skipped = [{ tool: "eslint" as const, binary: "/proj/node_modules/.bin/eslint" }];
-    assert.equal(skippedLocalNoteRuns(skipped, undefined, {}).length, 1, "advisory by default: noted");
+    assert.equal(skippedLocalNoteRuns({ skippedLocal: skipped, task: undefined, config: {} }).length, 1, "advisory by default: noted");
     assert.equal(
-      skippedLocalNoteRuns(skipped, undefined, { tools: { eslint: { mode: "required" } } }).length,
+      skippedLocalNoteRuns({ skippedLocal: skipped, task: undefined, config: { tools: { eslint: { mode: "required" } } } }).length,
       0,
       "required tools are reported by missingRequiredTools instead"
     );
     assert.equal(
-      skippedLocalNoteRuns(skipped, undefined, { tools: { eslint: { mode: "off" } } }).length,
+      skippedLocalNoteRuns({ skippedLocal: skipped, task: undefined, config: { tools: { eslint: { mode: "off" } } } }).length,
       0
     );
   });
