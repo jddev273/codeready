@@ -9,7 +9,14 @@ import {
   ToolMode,
 } from "./model";
 import { CompareResult } from "./compare";
-import { complexityThresholds, ComplexityThresholds, loadConfig, resolveMode, ToolName } from "./external/config";
+import {
+  complexityThresholds,
+  ComplexityThresholds,
+  loadConfig,
+  readinessWarnBelow,
+  resolveMode,
+  ToolName,
+} from "./external/config";
 import { computeRiskHotspots } from "./git/risk";
 
 const CC_WARN = 10;
@@ -66,9 +73,22 @@ export function bypassGateFailure(r: AnalysisResult): boolean {
   if (!r.scope) return false;
   return r.files.some((f) =>
     f.findings.some(
-      (x) => (x.kind === "suppression" || x.kind === "skipped_test") && x.severity !== "info"
+      (x) =>
+        (x.kind === "suppression" || x.kind === "skipped_test") && x.severity !== "info" && !x.preExisting
     )
   );
+}
+
+/**
+ * The audit gate, shared by the CLI and the MCP server so the two can
+ * never drift: unfinished or unanalyzable code fails, a new bypass in a
+ * diff-scoped run fails, readiness below the config threshold warns.
+ */
+export function auditGate(r: AnalysisResult, cfg: CodeReadyConfig): GateVerdict {
+  const fc = r.summary.findings;
+  if (fc.stub > 0 || fc.parse_error > 0 || fc.no_analyzable_files > 0) return "fail";
+  if (bypassGateFailure(r)) return "fail";
+  return r.summary.readiness < readinessWarnBelow(cfg) ? "warning" : "pass";
 }
 
 function externalFindingVerdict(x: Finding, mode: ToolMode): GateVerdict {

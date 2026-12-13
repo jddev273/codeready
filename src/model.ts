@@ -126,6 +126,11 @@ export interface Finding {
   /** A built-in FindingSource, or a custom tool's configured id. */
   source?: string;
   ruleId?: string;
+  /**
+   * Diff-scoped runs only: this bypass finding already exists at HEAD, so
+   * it is reported but never gates — the gate judges what a change adds.
+   */
+  preExisting?: boolean;
 }
 
 /** Per-file metrics, class records, and sorted findings. */

@@ -7,10 +7,17 @@ import * as path from "path";
 import { execFile } from "child_process";
 import { analyzeRoot } from "./engine";
 import { selectDiffFiles, gitTopLevel } from "./git/changed";
+import { markPreExistingBypass } from "./git/headBypass";
 import { applyBaseline, baselineGate, loadBaseline, DEFAULT_BASELINE } from "./baseline";
 import { gateForRepo } from "./output";
 import { AnalysisResult, CodeReadyConfig, Finding, HookCommandConfig } from "./model";
-import { complexityThresholds, ComplexityThresholds, loadConfig, validateConfig } from "./external/config";
+import {
+  complexityThresholds,
+  ComplexityThresholds,
+  configProblems,
+  hookCommandsAllowed,
+  loadConfig,
+} from "./external/config";
 
 /** Platforms `codeready hook` can answer for. */
 export type HookPlatform = "claude" | "codex" | "cursor" | "antigravity" | "pre-commit";
@@ -42,7 +49,8 @@ function blockingFindings(result: AnalysisResult): Finding[] {
         f.kind === "no_analyzable_files" ||
         // A new suppression or skipped test in the changed files is a
         // turn-local bypass: it blocks at warning severity, not just fail.
-        ((f.kind === "suppression" || f.kind === "skipped_test") && f.severity !== "info") ||
+        // One already at HEAD is inherited, not new: reported, never blocking.
+        ((f.kind === "suppression" || f.kind === "skipped_test") && f.severity !== "info" && !f.preExisting) ||
         (f.severity === "fail" && f.evidence !== "lore")
     );
 }
@@ -121,6 +129,7 @@ async function diffGateResult(platform: HookPlatform, absRoot: string): Promise<
     hookProfile: true,
   });
   result.scope = { mode: selection.mode, files: selection.files.length };
+  await markPreExistingBypass(result, loadConfig(absRoot));
   return result;
 }
 
@@ -211,15 +220,27 @@ function runOneHookCommand(cmd: HookCommandConfig, cwd: string): Promise<Command
   });
 }
 
+/** What a hook-commands pass produced: the failures, and how many configured commands were skipped for lack of opt-in. */
+interface HookCommandsOutcome {
+  failures: CommandFailure[];
+  skipped: number;
+}
+
 /**
- * Extra commands from the project's own `hooks.commands` config. They run
- * only here, in hook execution — never during a plain analyze — because
- * the hook itself exists only where the user ran `codeready init`.
+ * Extra commands from the project's own `hooks.commands` config. They are
+ * the tree asking to execute its own code, so — exactly like custom tools
+ * and project-local binaries — they run only under the caller's opt-in
+ * (CODEREADY_ALLOW_HOOK_COMMANDS=1). Installing a hook is not that opt-in:
+ * a later checkout can edit codeready.json, and the edited file must not
+ * acquire execution rights from an install that predates it. Without the
+ * opt-in the commands are reported as skipped, never executed.
  */
-async function runHookCommands(config: CodeReadyConfig, cwd: string): Promise<CommandFailure[]> {
+async function runHookCommands(config: CodeReadyConfig, cwd: string): Promise<HookCommandsOutcome> {
   const commands = config.hooks?.commands ?? [];
+  if (commands.length === 0) return { failures: [], skipped: 0 };
+  if (!hookCommandsAllowed()) return { failures: [], skipped: commands.length };
   const settled = await Promise.all(commands.map((c) => runOneHookCommand(c, cwd)));
-  return settled.filter((f): f is CommandFailure => f !== null);
+  return { failures: settled.filter((f): f is CommandFailure => f !== null), skipped: 0 };
 }
 
 function commandsReason(failures: CommandFailure[]): string {
@@ -227,24 +248,57 @@ function commandsReason(failures: CommandFailure[]): string {
   return `CodeReady hook commands failed:\n${lines.join("\n")}`;
 }
 
+/** The note a hook outcome carries when configured project commands were skipped for lack of caller opt-in. */
+function skippedCommandsNote(skipped: number): string {
+  const noun = skipped === 1 ? "entry" : "entries";
+  return (
+    `Note: ${skipped} hooks.commands ${noun} skipped — project commands run only under the ` +
+    `caller's opt-in (CODEREADY_ALLOW_HOOK_COMMANDS=1).`
+  );
+}
+
+/** A passing outcome; a skipped-commands note rides on stderr, where it informs without changing the decision. */
+function passWithNote(platform: HookPlatform, note: string): HookOutcome {
+  const pass = passOutcome(platform);
+  return note ? { ...pass, stderr: `${note}\n` } : pass;
+}
+
 /** Compose the hook outcome from the gate result and any extra-command failures. */
 function finishHook(ctx: {
   platform: HookPlatform;
   result: AnalysisResult | null;
   config: CodeReadyConfig;
-  commandFailures: CommandFailure[];
+  commands: HookCommandsOutcome;
 }): HookOutcome {
-  const { platform, result, config, commandFailures } = ctx;
+  const { platform, result, config, commands } = ctx;
+  const note = commands.skipped > 0 ? skippedCommandsNote(commands.skipped) : "";
   if (!result) {
-    return commandFailures.length ? failOutcome(platform, commandsReason(commandFailures)) : passOutcome(platform);
+    return commands.failures.length
+      ? failOutcome(platform, commandsReason(commands.failures))
+      : passWithNote(platform, note);
   }
   const findings = blockingFindings(result);
   const gateFailed = failed(result, findings);
-  if (!gateFailed && commandFailures.length === 0) return passOutcome(platform);
+  if (!gateFailed && commands.failures.length === 0) return passWithNote(platform, note);
+  return failOutcome(platform, blockSections({ result, findings, gateFailed, config, commands, note }));
+}
+
+/** The sections of a block reason: the gate's findings, any hook-command failures, and the skipped-commands note. */
+function blockSections(ctx: {
+  result: AnalysisResult;
+  findings: Finding[];
+  gateFailed: boolean;
+  config: CodeReadyConfig;
+  commands: HookCommandsOutcome;
+  note: string;
+}): string {
   const sections: string[] = [];
-  if (gateFailed) sections.push(reasonText(result, shownFindings(result, findings, complexityThresholds(config))));
-  if (commandFailures.length > 0) sections.push(commandsReason(commandFailures));
-  return failOutcome(platform, sections.join("\n\n"));
+  if (ctx.gateFailed) {
+    sections.push(reasonText(ctx.result, shownFindings(ctx.result, ctx.findings, complexityThresholds(ctx.config))));
+  }
+  if (ctx.commands.failures.length > 0) sections.push(commandsReason(ctx.commands.failures));
+  if (ctx.note) sections.push(ctx.note);
+  return sections.join("\n\n");
 }
 
 /** Run the diff-scoped gate and answer in the platform's hook dialect. */
@@ -253,12 +307,12 @@ export async function runHook(platform: HookPlatform, root: string): Promise<Hoo
   if (loopGuardTripped(platform, payload)) return passOutcome(platform);
   const absRoot = path.resolve(gateRootFor(platform, payload, root));
   const config = loadConfig(absRoot);
-  const configErrors = validateConfig(config);
+  const configErrors = configProblems(absRoot, config);
   if (configErrors.length > 0) {
     const reason = `CodeReady gate failed: codeready.json is invalid:\n${configErrors.map((e) => `- ${e}`).join("\n")}`;
     return failOutcome(platform, reason);
   }
   const result = await gateResult(platform, absRoot);
-  const commandFailures = await runHookCommands(config, absRoot);
-  return finishHook({ platform, result, config, commandFailures });
+  const commands = await runHookCommands(config, absRoot);
+  return finishHook({ platform, result, config, commands });
 }

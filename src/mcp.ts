@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // CodeReady MCP server (stdio, dependency-free JSON-RPC).
 // Exposes the deterministic analysis gate: analyze | audit | hotspots | compare | trend.
+import * as path from "path";
 import * as readline from "readline";
 import { analyzeRoot, VERSION, AnalyzeOptions } from "./engine";
-import { formatAnalyze, formatAudit, formatHotspots, formatCompare, gateForRepo } from "./output";
+import { auditGate, formatAnalyze, formatAudit, formatHotspots, formatCompare, gateForRepo } from "./output";
 import { compareAnalyses, CompareTask } from "./compare";
 import { readTrends } from "./trend";
+import { configProblems, loadConfig } from "./external/config";
 import { AnalysisResult, GateVerdict } from "./model";
 
 /** Machine-readable gate verdict returned as MCP `structuredContent` next to the prose text. */
@@ -52,6 +54,9 @@ function severityCounts(r: AnalysisResult): StructuredVerdict["findings"] {
 }
 
 function verdictResult(text: string, verdict: StructuredVerdict) {
+  // structuredContent is a 2025-06-18 feature; a client that negotiated
+  // 2024-11-05 gets the same verdict as prose only.
+  if (negotiatedProtocol === "2024-11-05") return { content: [{ type: "text", text }] };
   return { content: [{ type: "text", text }], structuredContent: verdict };
 }
 
@@ -65,12 +70,6 @@ function analysisVerdict(r: AnalysisResult, gate: GateVerdict, task?: string): S
     minReadinessFile: r.summary.minReadinessFile,
     findings: severityCounts(r),
   };
-}
-
-function auditGate(r: AnalysisResult): GateVerdict {
-  const fc = r.summary.findings;
-  if (fc.stub > 0 || fc.parse_error > 0 || fc.no_analyzable_files > 0) return "fail";
-  return r.summary.readiness < 90 ? "warning" : "pass";
 }
 
 interface RpcRequest {
@@ -171,7 +170,7 @@ const TOOL_HANDLERS: Record<string, ToolHandler> = {
   analyze: runAnalyzeTool,
   audit: async (args, opts) => {
     const r = await analyzeRoot(args.path, opts);
-    return verdictResult(formatAudit(r), analysisVerdict(r, auditGate(r)));
+    return verdictResult(formatAudit(r), analysisVerdict(r, auditGate(r, loadConfig(path.resolve(args.path)))));
   },
   hotspots: async (args, opts) => {
     const r = await analyzeRoot(args.path, opts);
@@ -197,9 +196,27 @@ const TOOL_HANDLERS: Record<string, ToolHandler> = {
   trend: async (args) => runTrendTool(args),
 };
 
+/** The first config problem across a tool call's target trees, or null when every config is usable. */
+function configErrorFor(name: string, args: any): string | null {
+  const targets: unknown[] = name === "compare" ? [args?.before, args?.after] : [args?.path];
+  for (const t of targets) {
+    if (typeof t !== "string") continue;
+    const root = path.resolve(t);
+    const problems = configProblems(root, loadConfig(root));
+    if (problems.length) return `codeready: invalid codeready.json: ${problems.join("; ")}`;
+  }
+  return null;
+}
+
 async function callTool(name: string, args: any): Promise<unknown> {
   const handler = TOOL_HANDLERS[name];
   if (!handler) throw new Error(`unknown tool: ${name}`);
+  // trend reads recorded history only and never loads config; every other
+  // tool validates the target's config first, like the CLI entry points.
+  if (name !== "trend") {
+    const configError = configErrorFor(name, args);
+    if (configError) return errorResult(configError);
+  }
   const opts: AnalyzeOptions = args?.task ? { task: args.task as CompareTask } : {};
   return handler(args, opts);
 }
@@ -221,18 +238,49 @@ async function handleToolCall(id: number | string | null, params: any): Promise<
   }
 }
 
-const INIT_RESULT = {
-  protocolVersion: "2024-11-05",
-  capabilities: { tools: {} },
-  serverInfo: { name: "codeready", version: VERSION },
-};
+/**
+ * Protocol versions this server speaks, newest first. Tool definitions
+ * carry outputSchema and results carry structuredContent — both are
+ * 2025-06-18 features — so the version is negotiated at initialize: a
+ * client asking for a supported version gets it, and a 2024-11-05 client
+ * gets schema-free tool definitions and prose-only results instead of
+ * fields its spec does not define.
+ */
+const SUPPORTED_PROTOCOLS = ["2025-06-18", "2024-11-05"];
+let negotiatedProtocol: string = SUPPORTED_PROTOCOLS[0];
+
+function negotiateProtocol(requested: unknown): string {
+  return typeof requested === "string" && SUPPORTED_PROTOCOLS.includes(requested)
+    ? requested
+    : SUPPORTED_PROTOCOLS[0];
+}
+
+function initResult(): Record<string, unknown> {
+  return {
+    protocolVersion: negotiatedProtocol,
+    capabilities: { tools: {} },
+    serverInfo: { name: "codeready", version: VERSION },
+  };
+}
+
+/** Tool definitions as the negotiated protocol allows them: no outputSchema before 2025-06-18. */
+function toolsForClient(): unknown[] {
+  if (negotiatedProtocol !== "2024-11-05") return TOOLS;
+  return TOOLS.map((t) => {
+    const { outputSchema, ...rest } = t as Record<string, unknown>;
+    void outputSchema;
+    return rest;
+  });
+}
 
 async function handleRequest(req: RpcRequest): Promise<void> {
   if (req.id === undefined || req.method.startsWith("notifications/")) return;
   const id = req.id ?? null;
-  if (req.method === "initialize") writeRpc({ id, result: INIT_RESULT });
-  else if (req.method === "ping") writeRpc({ id, result: {} });
-  else if (req.method === "tools/list") writeRpc({ id, result: { tools: TOOLS } });
+  if (req.method === "initialize") {
+    negotiatedProtocol = negotiateProtocol(req.params?.protocolVersion);
+    writeRpc({ id, result: initResult() });
+  } else if (req.method === "ping") writeRpc({ id, result: {} });
+  else if (req.method === "tools/list") writeRpc({ id, result: { tools: toolsForClient() } });
   else if (req.method === "tools/call") await handleToolCall(id, req.params);
   else respondError(id, `method not found: ${req.method}`);
 }

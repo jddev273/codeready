@@ -3,11 +3,12 @@
 import * as fs from "fs";
 import * as path from "path";
 import { analyzeRoot, VERSION, AnalyzeOptions } from "../engine";
-import { bypassGateFailure, formatAnalyze, formatAudit, formatHotspots, gateForRepo, toJsonResult } from "../output";
+import { auditGate, formatAnalyze, formatAudit, formatHotspots, gateForRepo, toJsonResult } from "../output";
 import { toSarif } from "../sarif";
-import { loadConfig, readinessWarnBelow, validateConfig } from "../external/config";
-import { AnalysisResult, CodeReadyConfig, GateVerdict } from "../model";
+import { configProblems, loadConfig } from "../external/config";
+import { AnalysisResult, CodeReadyConfig } from "../model";
 import { DiffSelection, selectDiffFiles } from "../git/changed";
+import { markPreExistingBypass } from "../git/headBypass";
 import { applyBaseline, baselineGate, baselinePath, Baseline, createBaseline, loadBaseline } from "../baseline";
 import { CliFlags, exitFor, flagVal, isMissingPath } from "./args";
 
@@ -38,13 +39,6 @@ function renderAnalyzeOutput(ctx: {
     console.log(formatAnalyze(ctx.result, ctx.flags.top, { task: ctx.flags.task, config: ctx.cfg }));
   } else if (ctx.cmd === "audit") console.log(formatAudit(ctx.result));
   else console.log(formatHotspots(ctx.result, ctx.flags.top));
-}
-
-function auditGateVerdict(result: AnalysisResult, cfg: CodeReadyConfig): GateVerdict {
-  const fc = result.summary.findings;
-  if (fc.stub > 0 || fc.parse_error > 0 || fc.no_analyzable_files > 0) return "fail";
-  if (bypassGateFailure(result)) return "fail";
-  return result.summary.readiness < readinessWarnBelow(cfg) ? "warning" : "pass";
 }
 
 function printEmptyDiff(run: AnalyzeRun, selection: DiffSelection): void {
@@ -93,7 +87,10 @@ function applyBaselineFlag(result: AnalysisResult, flags: CliFlags): void {
 
 async function analyzeScoped(run: AnalyzeRun, scoped: ScopedOptions): Promise<AnalysisResult> {
   const result = await analyzeRoot(run.target, scoped.opts);
-  if (scoped.scope) result.scope = scoped.scope;
+  if (scoped.scope) {
+    result.scope = scoped.scope;
+    await markPreExistingBypass(result, loadConfig(result.root));
+  }
   if (run.flags.baseline) applyBaselineFlag(result, run.flags);
   return result;
 }
@@ -116,7 +113,7 @@ function analyzeExit(run: AnalyzeRun, result: AnalysisResult, cfg: CodeReadyConf
   // question from the raw tree verdict the other commands answer.
   if (result.baseline && run.cmd !== "hotspots") return exitFor(baselineGate(result, cfg));
   if (run.flags.sarif || run.cmd === "analyze") return exitFor(gateForRepo(result, run.flags.task, cfg));
-  return run.cmd === "audit" ? exitFor(auditGateVerdict(result, cfg)) : 0;
+  return run.cmd === "audit" ? exitFor(auditGate(result, cfg)) : 0;
 }
 
 function reportAnalysis(run: AnalyzeRun, result: AnalysisResult): number {
@@ -128,7 +125,7 @@ function reportAnalysis(run: AnalyzeRun, result: AnalysisResult): number {
 
 /** Print config problems and return the exit code, or null when the config is usable. */
 function configErrorExit(target: string): number | null {
-  const errors = validateConfig(loadConfig(path.resolve(target)));
+  const errors = configProblems(path.resolve(target), loadConfig(path.resolve(target)));
   if (errors.length === 0) return null;
   for (const e of errors) console.error(`codeready: invalid codeready.json: ${e}`);
   return 2;

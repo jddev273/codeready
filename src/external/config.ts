@@ -53,14 +53,45 @@ export function findAncestor<T>(root: string, probe: (dir: string) => T | undefi
   }
 }
 
-function findConfigFile(root: string): CodeReadyConfig | undefined {
-  return findAncestor(root, (dir) => {
+/** The first codeready.json found walking up: its parsed config, or why it cannot be used. */
+interface ConfigFileScan {
+  config?: CodeReadyConfig;
+  error?: string;
+}
+
+/**
+ * Walk up from `root` to the first codeready.json. A file that exists but
+ * does not parse, or parses to a non-object, is a hard error, not an
+ * absence: the run must fail naming it rather than silently gate on
+ * defaults the user never chose. Only a genuinely missing file keeps the
+ * walk going.
+ */
+function scanConfigFile(root: string): ConfigFileScan {
+  const hit = findAncestor(root, (dir): ConfigFileScan | undefined => {
     for (const name of ["codeready.json", ".codeready.json"]) {
-      const parsed = readJsonFile(path.join(dir, name));
-      if (isObject(parsed)) return parsed as CodeReadyConfig;
+      const file = path.join(dir, name);
+      if (!fs.existsSync(file)) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      } catch (err) {
+        return { error: `${file}: invalid JSON (${(err as Error).message})` };
+      }
+      if (!isObject(parsed)) return { error: `${file}: top level must be a JSON object` };
+      return { config: parsed as CodeReadyConfig };
     }
     return undefined;
   });
+  return hit ?? {};
+}
+
+function findConfigFile(root: string): CodeReadyConfig | undefined {
+  return scanConfigFile(root).config;
+}
+
+/** Why the discovered codeready.json cannot be used, or undefined when it can (or none exists). */
+export function configFileError(root: string): string | undefined {
+  return scanConfigFile(root).error;
 }
 
 function mergeConfig(base: CodeReadyConfig, over: CodeReadyConfig): CodeReadyConfig {
@@ -131,6 +162,18 @@ export function localBinariesAllowed(options?: { optIn?: boolean }): boolean {
  */
 export function customToolsAllowed(options?: { optIn?: boolean }): boolean {
   return callerOptIn("CODEREADY_ALLOW_CUSTOM_TOOLS", options);
+}
+
+/**
+ * Whether project commands declared in codeready.json (`hooks.commands`)
+ * may execute during a hook run. The rule mirrors customToolsAllowed: a
+ * hook invocation takes no flags, so CODEREADY_ALLOW_HOOK_COMMANDS=1 is
+ * the caller-side channel. The declaring tree gets no say — a checked-out
+ * config must not be able to start running its own commands just because
+ * a hook is installed.
+ */
+export function hookCommandsAllowed(): boolean {
+  return callerOptIn("CODEREADY_ALLOW_HOOK_COMMANDS");
 }
 
 /** True when the analyzed tree's config requests project-local binaries (a request, never an authorization). */
@@ -272,6 +315,17 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+/** Entries of one config section, after the must-be-an-object guard has had its say. */
+function sectionEntries(
+  config: CodeReadyConfig,
+  key: "checks" | "exclude" | "tools" | "tasks",
+  errors: string[]
+): [string, unknown][] {
+  const section: unknown = config[key];
+  if (section !== undefined && !isRecord(section)) errors.push(`"${key}" must be an object`);
+  return Object.entries(isRecord(section) ? section : {});
+}
+
 function validateCheckEntry(kind: string, setting: unknown, errors: string[]): void {
   if (!CHECK_KINDS.includes(kind)) {
     errors.push(`checks.${kind}: unknown check kind (one of ${CHECK_KINDS.join(", ")})`);
@@ -281,8 +335,9 @@ function validateCheckEntry(kind: string, setting: unknown, errors: string[]): v
 }
 
 function validateChecks(config: CodeReadyConfig, errors: string[]): void {
-  if (config.checks !== undefined && !isRecord(config.checks)) errors.push(`"checks" must be an object`);
-  for (const [kind, setting] of Object.entries(config.checks ?? {})) validateCheckEntry(kind, setting, errors);
+  for (const [kind, setting] of sectionEntries(config, "checks", errors)) {
+    validateCheckEntry(kind, setting, errors);
+  }
 }
 
 function validateThresholdPair(c: NonNullable<CodeReadyConfig["complexity"]>, metric: string, errors: string[]): void {
@@ -318,11 +373,70 @@ function validateReadiness(config: CodeReadyConfig, errors: string[]): void {
 }
 
 function validateExclude(config: CodeReadyConfig, errors: string[]): void {
-  if (config.exclude !== undefined && !isRecord(config.exclude)) errors.push(`"exclude" must be an object`);
-  for (const [kind, globs] of Object.entries(config.exclude ?? {})) {
-    if (!Array.isArray(globs) || globs.some((g) => typeof g !== "string")) {
+  for (const [kind, globs] of sectionEntries(config, "exclude", errors)) {
+    if (!CHECK_KINDS.includes(kind)) {
+      errors.push(`exclude.${kind}: unknown check kind (one of ${CHECK_KINDS.join(", ")})`);
+    } else if (!Array.isArray(globs) || globs.some((g) => typeof g !== "string")) {
       errors.push(`exclude.${kind}: must be an array of glob strings`);
     }
+  }
+}
+
+/** Flag every key of `obj` outside the fixed schema for its section: a misspelled key must fail, not be ignored. */
+function unknownKeyErrors(
+  ctx: { obj: Record<string, unknown>; allowed: readonly string[]; at: string },
+  errors: string[]
+): void {
+  for (const key of Object.keys(ctx.obj)) {
+    if (!ctx.allowed.includes(key)) errors.push(`${ctx.at}: unknown key "${key}"`);
+  }
+}
+
+const TOP_LEVEL_KEYS = [
+  "version", "ignore", "allowLocalBinaries", "tools", "tasks", "security", "coupling",
+  "churn", "cloneIgnore", "checks", "complexity", "readiness", "satdAllow", "exclude",
+  "customTools", "hooks",
+];
+const TOOL_CONFIG_KEYS = ["mode", "args", "timeoutMs"];
+const TOOL_IDS = [...EXTERNAL_TOOL_IDS, "coverage"];
+
+function validateToolEntry(id: string, entry: unknown, errors: string[]): void {
+  if (!TOOL_IDS.includes(id)) errors.push(`tools.${id}: unknown tool (one of ${TOOL_IDS.join(", ")})`);
+  else if (!isRecord(entry)) errors.push(`tools.${id}: must be an object`);
+  else unknownKeyErrors({ obj: entry, allowed: TOOL_CONFIG_KEYS, at: `tools.${id}` }, errors);
+}
+
+function validateTools(config: CodeReadyConfig, errors: string[]): void {
+  for (const [id, entry] of sectionEntries(config, "tools", errors)) validateToolEntry(id, entry, errors);
+}
+
+function validateOneTask(name: string, entry: unknown, errors: string[]): void {
+  if (!isRecord(entry)) {
+    errors.push(`tasks.${name}: must be an object`);
+    return;
+  }
+  unknownKeyErrors({ obj: entry, allowed: ["tools", "security", "coupling"], at: `tasks.${name}` }, errors);
+  if (!isRecord(entry.tools)) return;
+  for (const id of Object.keys(entry.tools)) {
+    if (!TOOL_IDS.includes(id)) errors.push(`tasks.${name}.tools.${id}: unknown tool`);
+  }
+}
+
+function validateTasks(config: CodeReadyConfig, errors: string[]): void {
+  for (const [name, entry] of sectionEntries(config, "tasks", errors)) validateOneTask(name, entry, errors);
+}
+
+function validateSections(config: CodeReadyConfig, errors: string[]): void {
+  const sections: [string, Record<string, unknown> | undefined, readonly string[]][] = [
+    ["security", config.security, ["mode"]],
+    ["coupling", config.coupling, ["mode", "fanOutWarn", "fanOutFail"]],
+    ["churn", config.churn, ["mode", "days"]],
+    ["readiness", config.readiness, ["warnBelow"]],
+    ["complexity", config.complexity, ["cyclomaticWarn", "cyclomaticFail", "cognitiveWarn", "cognitiveFail"]],
+  ];
+  for (const [name, section, keys] of sections) {
+    if (section !== undefined && !isRecord(section)) errors.push(`"${name}" must be an object`);
+    else if (section) unknownKeyErrors({ obj: section, allowed: keys, at: name }, errors);
   }
 }
 
@@ -347,6 +461,10 @@ function validateOneCustomTool(ctx: { tool: unknown; index: number; ids: Set<str
     return;
   }
   validateCustomToolId({ tool, at, ids, errors });
+  unknownKeyErrors(
+    { obj: tool, allowed: ["id", "command", "args", "files", "format", "mode", "severity", "timeoutMs"], at },
+    errors
+  );
   if (typeof tool.command !== "string" || tool.command === "") errors.push(`${at}.command: a non-empty command is required`);
   if (tool.mode !== undefined && !MODES.includes(tool.mode as string)) errors.push(`${at}.mode: must be "required", "advisory" or "off"`);
   if (tool.severity !== undefined && !SEVERITIES.includes(tool.severity as string)) errors.push(`${at}.severity: must be "info", "warning" or "fail"`);
@@ -390,8 +508,14 @@ function validateCustomFormat(tool: Record<string, unknown>, at: string, errors:
 
 function validateHookExternal(ext: unknown, errors: string[]): void {
   if (ext === undefined || ext === "fast" || ext === "all" || ext === "off") return;
-  if (!isRecord(ext)) errors.push(`hooks.external: must be "fast", "all", "off" or a per-tool object`);
-  else if (Object.values(ext).some((v) => typeof v !== "boolean")) {
+  if (!isRecord(ext)) {
+    errors.push(`hooks.external: must be "fast", "all", "off" or a per-tool object`);
+    return;
+  }
+  for (const id of Object.keys(ext)) {
+    if (!EXTERNAL_TOOL_IDS.includes(id as ExternalToolId)) errors.push(`hooks.external.${id}: unknown tool`);
+  }
+  if (Object.values(ext).some((v) => typeof v !== "boolean")) {
     errors.push(`hooks.external: per-tool values must be true or false`);
   }
 }
@@ -402,7 +526,10 @@ function validateHookCommands(hooks: Record<string, unknown>, errors: string[]):
   commands.forEach((cmd, i) => {
     if (!isRecord(cmd) || typeof cmd.command !== "string" || cmd.command === "") {
       errors.push(`hooks.commands[${i}].command: a non-empty command is required`);
-    } else if (cmd.timeoutMs !== undefined && !(typeof cmd.timeoutMs === "number" && cmd.timeoutMs > 0)) {
+      return;
+    }
+    unknownKeyErrors({ obj: cmd, allowed: ["command", "args", "timeoutMs"], at: `hooks.commands[${i}]` }, errors);
+    if (cmd.timeoutMs !== undefined && !(typeof cmd.timeoutMs === "number" && cmd.timeoutMs > 0)) {
       errors.push(`hooks.commands[${i}].timeoutMs: must be a positive number`);
     }
   });
@@ -415,6 +542,7 @@ function validateHooks(config: CodeReadyConfig, errors: string[]): void {
     errors.push(`"hooks" must be an object`);
     return;
   }
+  unknownKeyErrors({ obj: hooks, allowed: ["external", "commands"], at: "hooks" }, errors);
   validateHookExternal(hooks.external, errors);
   validateHookCommands(hooks, errors);
 }
@@ -428,6 +556,12 @@ function validateHooks(config: CodeReadyConfig, errors: string[]): void {
  */
 export function validateConfig(config: CodeReadyConfig): string[] {
   const errors: string[] = [];
+  for (const key of Object.keys(config)) {
+    if (!TOP_LEVEL_KEYS.includes(key)) errors.push(`"${key}": unknown top-level key`);
+  }
+  validateTools(config, errors);
+  validateTasks(config, errors);
+  validateSections(config, errors);
   validateChecks(config, errors);
   validateComplexity(config, errors);
   validateReadiness(config, errors);
@@ -435,6 +569,16 @@ export function validateConfig(config: CodeReadyConfig): string[] {
   validateCustomTools(config, errors);
   validateHooks(config, errors);
   return errors;
+}
+
+/**
+ * Every config problem for a tree: an unusable codeready.json (syntax
+ * error, non-object) plus any schema problems in the parsed config. This
+ * is the check every entry point runs before trusting config values.
+ */
+export function configProblems(root: string, config: CodeReadyConfig): string[] {
+  const fileError = configFileError(root);
+  return [...(fileError ? [fileError] : []), ...validateConfig(config)];
 }
 
 /** File-scoped tools that run in hooks by default: they judge individual files and answer in milliseconds. */

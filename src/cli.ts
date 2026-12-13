@@ -12,6 +12,7 @@ import { compareAnalyses, CompareTask } from "./compare";
 import { recordTrend, readTrends } from "./trend";
 import { getHeadCommit, isGitRepo } from "./git/churn";
 import { CliFlags, exitFor, isMissingPath, parseFlags, TASKS } from "./commands/args";
+import { configProblems, loadConfig } from "./external/config";
 import { runAnalyzeLikeCmd, runBaselineCmd } from "./commands/analyze";
 import { runHookCmd, runInitCmd } from "./commands/integrations";
 
@@ -20,7 +21,7 @@ const USAGE = [
   "",
   "usage:",
   "  codeready analyze <path> [--json] [--sarif] [--top N] [--task T]",
-  "           [--with ruff,mypy] [--without eslint] [--no-external] [--allow-local-tools]",
+  "           [--with ruff,mypy] [--without eslint] [--no-external] [--allow-local-tools] [--allow-custom-tools]",
   "  codeready audit <path> [--json]",
   "  codeready hotspots <path> [--top N] [--json]",
   `  codeready compare <before> <after> --task <${TASKS.join("|")}> [--json]`,
@@ -59,8 +60,24 @@ function runTrendCmd(target: string | undefined, flags: CliFlags): number {
   return 0;
 }
 
+/** Config problems for a target tree, printed the way the gate commands print them. */
+function reportConfigProblems(target: string): string[] {
+  const root = path.resolve(target);
+  const errors = configProblems(root, loadConfig(root));
+  for (const e of errors) console.error(`codeready: invalid codeready.json: ${e}`);
+  return errors;
+}
+
+/** True when either compare side's config is unusable; both sides are reported before failing. */
+function compareConfigInvalid(b: ResolvedTarget, a: ResolvedTarget): boolean {
+  const before = reportConfigProblems(b.dir).length > 0;
+  const after = reportConfigProblems(a.dir).length > 0;
+  return before || after;
+}
+
 async function runRecordCmd(target: string | undefined): Promise<number> {
   if (isMissingPath(target)) return 2;
+  if (reportConfigProblems(target).length > 0) return 2;
   const result = await analyzeRoot(target, {});
   const point = recordTrend(result.root, result, await getHeadCommit(result.root));
   console.log(
@@ -136,15 +153,20 @@ async function runCompareCmd(ctx: {
   const b = resolveCompareTarget(ctx.before!);
   const a = resolveCompareTarget(ctx.after!);
   try {
+    if (compareConfigInvalid(b, a)) return 2;
     const r1 = await analyzeRoot(b.dir, ctx.flags.opts);
     const r2 = await analyzeRoot(a.dir, ctx.flags.opts);
-    const c = compareAnalyses(r1, r2, task);
-    console.log(ctx.flags.json ? JSON.stringify(c, null, 2) : formatCompare(c));
-    return exitFor(c.gate.verdict);
+    return reportCompare(compareAnalyses(r1, r2, task), ctx.flags);
   } finally {
     b.cleanup?.();
     a.cleanup?.();
   }
+}
+
+/** Print a compare result (JSON or prose) and map its gate verdict to an exit code. */
+function reportCompare(c: ReturnType<typeof compareAnalyses>, flags: CliFlags): number {
+  console.log(flags.json ? JSON.stringify(c, null, 2) : formatCompare(c));
+  return exitFor(c.gate.verdict);
 }
 
 type CommandHandler = (args: string[], flags: CliFlags) => Promise<number> | number;
