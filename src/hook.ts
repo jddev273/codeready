@@ -10,7 +10,7 @@ import { selectDiffFiles, gitTopLevel } from "./git/changed";
 import { applyDiffPasses } from "./git/diffPasses";
 import { applyTestWeakening } from "./git/testWeakening";
 import { applyBaseline, baselineGate, loadBaseline, DEFAULT_BASELINE } from "./baseline";
-import { gateForRepo } from "./output";
+import { complexityGateFailures, gateForRepo } from "./output";
 import { AnalysisResult, CodeReadyConfig, Finding, HookCommandConfig } from "./model";
 import {
   complexityThresholds,
@@ -40,37 +40,44 @@ function readStdinJson(): Record<string, unknown> {
   }
 }
 
+/**
+ * A new suppression, skipped test or test weakening in the changed files
+ * is a turn-local bypass: it blocks at warning severity, not just fail.
+ * Test weakening is computed from the diff itself, so it is new by
+ * construction and never carries the preExisting mark.
+ */
+function isBlockingBypass(f: Finding): boolean {
+  return (
+    (f.kind === "suppression" || f.kind === "skipped_test" || f.kind === "test_weakening") &&
+    f.severity !== "info" &&
+    !f.preExisting
+  );
+}
+
+function isBlocking(f: Finding): boolean {
+  // A finding that already exists at HEAD is inherited, not new: it is
+  // reported, never blocking — the hook judges the change.
+  if (f.kind === "stub" || (f.kind === "parse_error" && f.severity === "fail")) {
+    return !f.preExisting;
+  }
+  if (f.kind === "no_analyzable_files") return true;
+  if (isBlockingBypass(f)) return true;
+  return f.severity === "fail" && f.evidence !== "lore" && !f.preExisting;
+}
+
 function blockingFindings(result: AnalysisResult): Finding[] {
-  return result.files
-    .flatMap((f) => f.findings)
-    .filter(
-      (f) =>
-        f.kind === "stub" ||
-        f.kind === "parse_error" ||
-        f.kind === "no_analyzable_files" ||
-        // A new suppression, skipped test or test weakening in the changed
-        // files is a turn-local bypass: it blocks at warning severity, not
-        // just fail. One already at HEAD is inherited, not new: reported,
-        // never blocking. Test weakening is computed from the diff itself,
-        // so it is new by construction.
-        ((f.kind === "suppression" || f.kind === "skipped_test" || f.kind === "test_weakening") &&
-          f.severity !== "info" &&
-          !f.preExisting) ||
-        (f.severity === "fail" && f.evidence !== "lore")
-    );
+  return result.files.flatMap((f) => f.findings).filter(isBlocking);
 }
 
 /**
  * Findings synthesized from raw complexity metrics. A function past the
  * fail limits fails the gate without emitting a finding of its own, so
- * without these the block reason would be an empty list.
+ * without these the block reason would be an empty list. In diff-scoped
+ * runs the new-only rules decide which functions those are: inherited
+ * complexity that did not grow stays out of the reason.
  */
 function complexityFindings(result: AnalysisResult, t: ComplexityThresholds): Finding[] {
-  return result.files
-    .flatMap((f) => f.functions)
-    .filter((fn) => fn.cyclomatic > t.cyclomaticFail || fn.cognitive > t.cognitiveFail)
-    .sort((a, b) => b.cyclomatic + b.cognitive - (a.cyclomatic + a.cognitive))
-    .map((fn) => ({
+  return complexityGateFailures(result, t).map((fn) => ({
       kind: "complexity_regression" as const,
       file: fn.file,
       line: fn.line,

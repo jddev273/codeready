@@ -128,10 +128,26 @@ export interface Finding {
   source?: string;
   ruleId?: string;
   /**
-   * Diff-scoped runs only: this bypass finding already exists at HEAD, so
-   * it is reported but never gates — the gate judges what a change adds.
+   * Diff-scoped runs only: this finding already exists at HEAD, so it is
+   * reported but never gates — the gate judges what a change adds.
    */
   preExisting?: boolean;
+}
+
+/**
+ * Cross-version identity of a function for complexity comparison: file,
+ * name, and ordinal among the same-named functions in that file, in
+ * discovery order. Deliberately no line number and no global index, so
+ * inserting an unrelated function above does not rename every function
+ * below it. A renamed function is a new function under this identity.
+ */
+export function functionComplexityKey(file: string, siblings: FunctionMetrics[], fn: FunctionMetrics): string {
+  let ordinal = 0;
+  for (const s of siblings) {
+    if (s === fn) break;
+    if (s.name === fn.name) ordinal++;
+  }
+  return `${file}::${fn.name}#${ordinal}`;
 }
 
 /** Per-file metrics, class records, and sorted findings. */
@@ -190,6 +206,13 @@ export interface AnalysisResult {
   externalTools?: ExternalToolRun[];
   /** Diff scope when the run was limited to changed or staged files. */
   scope?: { mode: "changed" | "staged" | "full"; files: number };
+  /**
+   * Diff-scoped runs only: complexity of each changed file's functions at
+   * HEAD, keyed by functionComplexityKey. The gate compares against this
+   * so inherited complexity is reported but does not gate; a function
+   * with no entry is new. Absent when no changed file exists at HEAD.
+   */
+  headComplexity?: Record<string, { cyclomatic: number; cognitive: number }>;
   /** Baseline file applied to this run, when the ratchet was used. */
   baseline?: string;
 }

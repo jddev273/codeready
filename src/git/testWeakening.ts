@@ -1,7 +1,7 @@
 // Diff-scoped test-weakening pass: the git half of the anti-cheat
 // check. A test_weakening finding exists only relative to HEAD — a test
 // deleted, emptied or weakened by this change — so, like
-// markPreExistingBypass, this runs as a post-pass on diff-scoped results
+// markPreExistingFindings, this runs as a post-pass on diff-scoped results
 // (analyze/audit --changed/--staged and the hooks), never on full trees.
 // Pure static comparison of the two versions' test profiles: nothing in
 // the analyzed tree is executed.
