@@ -72,6 +72,8 @@ function analyzeOptions(args: string[], task: CompareTask | undefined): AnalyzeO
     skipExternal: args.includes("--no-external"),
     // Absent flag stays undefined; CODEREADY_ALLOW_LOCAL_TOOLS=1 is the other caller-side opt-in. A tree's own codeready.json can request local binaries but never authorize them.
     allowLocalTools: args.includes("--allow-local-tools") ? true : undefined,
+    // Same caller-side-only rule for custom tools declared in codeready.json.
+    allowCustomTools: args.includes("--allow-custom-tools") ? true : undefined,
   };
 }
 

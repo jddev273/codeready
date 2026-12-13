@@ -9,12 +9,14 @@ import {
   LanguageId,
   CodeReadyConfig,
   ExternalToolId,
+  ExternalToolRun,
   ToolMode,
 } from "./model";
 import { parseSource, languageForFile } from "./parsers";
 import { isFrameworkBoilerplate } from "./frameworks";
-import { loadConfig, resolveMode } from "./external/config";
+import { checkOptionsFor, hookExternalTools, loadConfig, matchesGlob, resolveMode } from "./external/config";
 import { analyzeFileTree, toPosixRel } from "./filePass";
+import { analyzeBypass } from "./bypass";
 import {
   applyChurnPass,
   applyClassPass,
@@ -27,9 +29,12 @@ import {
   tokensForTree,
 } from "./postPasses";
 import { Token } from "./metrics/duplication";
-import { SyntaxTree } from "./languages/adapter";
+import { LangAdapter, SyntaxTree } from "./languages/adapter";
 
-export const VERSION = "0.3.0";
+export const VERSION = "0.4.0";
+
+/** Per-tool timeout ceiling for hook runs: a turn must never wait on a linter. */
+export const HOOK_TOOL_TIMEOUT_MS = 30_000;
 
 const SKIP_DIRS = new Set([
   "node_modules", ".git", "dist", "dist-tests", "build",
@@ -79,6 +84,13 @@ export interface AnalyzeOptions {
   withTools?: string[];
   withoutTools?: string[];
   allowLocalTools?: boolean;
+  /** Caller-side opt-in that lets codeready.json custom tools execute (never set by the tree itself). */
+  allowCustomTools?: boolean;
+  /**
+   * Hook profile: external tools are restricted to the config's hook set
+   * (fast file-scoped tools by default) under a per-tool timeout cap.
+   */
+  hookProfile?: boolean;
   skipExternal?: boolean;
   skipSecurity?: boolean;
   skipCoupling?: boolean;
@@ -178,6 +190,7 @@ async function analyzeBatchFile(params: {
   absRoot: string;
   rel: string;
   securityMode: ToolMode;
+  config: CodeReadyConfig;
   hash: crypto.Hash;
   fileContents?: Map<string, Buffer>;
 }) {
@@ -186,10 +199,26 @@ async function analyzeBatchFile(params: {
   params.hash.update(content);
   const { source, language, tree } = await parseContent(params.absPath, content);
   const { absPath, absRoot: root, securityMode } = params;
-  const { result, adapter } = await analyzeFileTree({ absPath, root, source, tree, securityMode });
-  applyClassPass({ language, tree, result });
-  attachParseError(result, params.rel, tree);
+  const checks = checkOptionsFor(params.config, params.rel);
+  const { result, adapter } = await analyzeFileTree({ absPath, root, source, tree, securityMode, checks });
+  finishFileResult({ result, adapter, language, tree, rel: params.rel, checks });
   return { result, source, language, tree, tokens: tokensForTree(adapter, tree) };
+}
+
+/** Post-analysis steps for one file: bypass scan, class metrics, parse-error surfacing. */
+function finishFileResult(ctx: {
+  result: FileResult;
+  adapter: LangAdapter;
+  language: LanguageId;
+  tree: SyntaxTree;
+  rel: string;
+  checks: ReturnType<typeof checkOptionsFor>;
+}): void {
+  const { result, adapter, language, tree, rel, checks } = ctx;
+  result.findings.push(...analyzeBypass({ adapter, tree, file: rel, checks }));
+  sortFindings(result.findings);
+  applyClassPass({ language, tree, result });
+  attachParseError(result, rel, tree);
 }
 
 function attachParseError(result: FileResult, rel: string, tree: SyntaxTree): void {
@@ -275,21 +304,36 @@ async function parseAndAnalyzeBatch(request: BatchRequest): Promise<ParsedBatch>
   let totalLoc = 0;
   for (const absPath of collectSortedFiles(absRoot, config.ignore, onlyFiles)) {
     const rel = toPosixRel(absRoot, absPath);
-    const item = await analyzeBatchFile({ absPath, absRoot, rel, securityMode, hash, fileContents });
+    const item = await analyzeBatchFile({ absPath, absRoot, rel, securityMode, config, hash, fileContents });
     totalLoc += pushBatchItem({ state, rel, item, cloneIgnore: config.cloneIgnore });
   }
   state.results.sort((a, b) => a.file.localeCompare(b.file));
   return { ...state, inputHash: hash.digest("hex").slice(0, 16), totalLoc };
 }
 
-async function runPostPasses(params: {
+/** Shared inputs for the post-batch passes (coupling, coverage, churn, external tools). */
+interface PostPassParams {
   absRoot: string;
   batch: ParsedBatch;
   byFile: Map<string, FileResult>;
   opts: AnalyzeOptions;
   config: CodeReadyConfig;
-}) {
+}
+
+async function externalPassFor(params: PostPassParams): Promise<ExternalToolRun[]> {
   const { absRoot, batch, byFile, opts, config } = params;
+  if (opts.skipExternal) return [];
+  return applyExternalPass({
+    absRoot, results: batch.results, byFile, task: opts.task, config,
+    allowLocalTools: opts.allowLocalTools,
+    allowCustomTools: opts.allowCustomTools,
+    onlyTools: opts.hookProfile ? hookExternalTools(config) : undefined,
+    timeoutCapMs: opts.hookProfile ? HOOK_TOOL_TIMEOUT_MS : undefined,
+  });
+}
+
+async function runPostPasses(params: PostPassParams) {
+  const { absRoot, batch, opts, config } = params;
   const task = opts.task;
   if (!opts.skipCoupling && resolveMode("coupling", task, config) !== "off") {
     applyCouplingPass(batch.results, batch.kept, config);
@@ -298,9 +342,22 @@ async function runPostPasses(params: {
   if (!opts.skipCoverage) applyCoveragePass(absRoot, batch.results);
   const churnMode = opts.skipChurn ? "off" : resolveMode("churn", task, config);
   if (churnMode !== "off") await applyChurnPass(absRoot, batch.results, config.churn?.days);
-  return opts.skipExternal
-    ? []
-    : await applyExternalPass({ absRoot, results: batch.results, byFile, task, config, allowLocalTools: opts.allowLocalTools });
+  return externalPassFor(params);
+}
+
+/**
+ * Per-kind path exclusions for the passes that run after the per-file
+ * stage (duplication, coupling, external and custom tools): the per-file
+ * kinds are already filtered at the source with the same globs.
+ */
+function applyKindExclusions(results: FileResult[], config: CodeReadyConfig): void {
+  const entries = Object.entries(config.exclude ?? {}).filter(([, globs]) => globs?.length);
+  if (entries.length === 0) return;
+  for (const r of results) {
+    r.findings = r.findings.filter(
+      (f) => !entries.some(([kind, globs]) => f.kind === kind && globs!.some((g) => matchesGlob(r.file, g)))
+    );
+  }
 }
 
 /** Run the full CodeReady analysis pipeline over a file or directory root. */
@@ -315,6 +372,7 @@ export async function analyzeRoot(root: string, opts: AnalyzeOptions = {}): Prom
   const byFile = new Map(batch.results.map((r) => [r.file, r]));
   const dup = applyDuplicationPass({ streams: batch.tokenStreams, totalLoc: batch.totalLoc, byFile });
   const externalTools = await runPostPasses({ absRoot, batch, byFile, opts, config });
+  applyKindExclusions(batch.results, config);
   return {
     tool: "codeready", version: VERSION, inputHash: batch.inputHash, root: absRoot,
     files: batch.results, clones: dup.classes,

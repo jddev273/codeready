@@ -9,7 +9,7 @@ import {
   ToolMode,
 } from "./model";
 import { CompareResult } from "./compare";
-import { loadConfig, resolveMode, ToolName } from "./external/config";
+import { complexityThresholds, ComplexityThresholds, loadConfig, resolveMode, ToolName } from "./external/config";
 import { computeRiskHotspots } from "./git/risk";
 
 const CC_WARN = 10;
@@ -28,9 +28,11 @@ function nativeFindingVerdict(x: Finding): GateVerdict {
   return x.severity === "warning" ? "warning" : "pass";
 }
 
-function functionGateVerdict(fn: FunctionMetrics): GateVerdict {
-  if (fn.cyclomatic > CC_FAIL || fn.cognitive > COG_WARN) return "fail";
-  return fn.cyclomatic > CC_WARN || fn.cognitive > 10 ? "warning" : "pass";
+const DEFAULT_THRESHOLDS: ComplexityThresholds = complexityThresholds({});
+
+function functionGateVerdict(fn: FunctionMetrics, t: ComplexityThresholds = DEFAULT_THRESHOLDS): GateVerdict {
+  if (fn.cyclomatic > t.cyclomaticFail || fn.cognitive > t.cognitiveFail) return "fail";
+  return fn.cyclomatic > t.cyclomaticWarn || fn.cognitive > t.cognitiveWarn ? "warning" : "pass";
 }
 
 /** Combine per-item verdicts into one: any fail fails fast, warnings accumulate, else pass. */
@@ -45,12 +47,28 @@ export function combineVerdicts<T>(items: Iterable<T>, judge: (item: T) => GateV
 }
 
 /** Evaluate the pass/warning/fail gate verdict for a single file. */
-export function gateForFile(f: FileResult): GateVerdict {
-  const fromFunctions = combineVerdicts(f.functions, functionGateVerdict);
+export function gateForFile(f: FileResult, t: ComplexityThresholds = DEFAULT_THRESHOLDS): GateVerdict {
+  const fromFunctions = combineVerdicts(f.functions, (fn) => functionGateVerdict(fn, t));
   if (fromFunctions === "fail") return "fail";
   const fromFindings = combineVerdicts(f.findings, nativeFindingVerdict);
   if (fromFindings === "fail") return "fail";
   return fromFunctions === "warning" || fromFindings === "warning" ? "warning" : "pass";
+}
+
+/**
+ * A new suppression or skipped test inside a diff-scoped run is a
+ * turn-local bypass of the gate: it fails the run even at warning
+ * severity. Full-tree runs report the same findings without failing on
+ * them (they may be long-standing); rule-specific (info) suppressions
+ * never fail any run.
+ */
+export function bypassGateFailure(r: AnalysisResult): boolean {
+  if (!r.scope) return false;
+  return r.files.some((f) =>
+    f.findings.some(
+      (x) => (x.kind === "suppression" || x.kind === "skipped_test") && x.severity !== "info"
+    )
+  );
 }
 
 function externalFindingVerdict(x: Finding, mode: ToolMode): GateVerdict {
@@ -84,9 +102,12 @@ export function gateForRepo(
   task?: string,
   config?: CodeReadyConfig
 ): GateVerdict {
-  const byFile = combineVerdicts(r.files, gateForFile);
+  const cfg = config ?? loadConfig(r.root);
+  const thresholds = complexityThresholds(cfg);
+  const byFile = combineVerdicts(r.files, (f) => gateForFile(f, thresholds));
   if (byFile === "fail") return "fail";
-  const ext = gateForExternal(r, task, config);
+  if (bypassGateFailure(r)) return "fail";
+  const ext = gateForExternal(r, task, cfg);
   return ext === "fail" ? "fail" : ext === "warning" || byFile === "warning" ? "warning" : "pass";
 }
 
@@ -202,9 +223,9 @@ export function formatAudit(r: AnalysisResult): string {
   ];
   const items = r.files
     .flatMap((f) => f.findings)
-    .filter((x) => ["stub", "satd", "empty_catch", "placeholder_return"].includes(x.kind));
+    .filter((x) => ["stub", "satd", "empty_catch", "placeholder_return", "suppression", "skipped_test"].includes(x.kind));
   if (!items.length) {
-    L.push("complete: no stubs, SATD markers, empty handlers, or placeholder returns found.");
+    L.push("complete: no stubs, SATD markers, empty handlers, placeholder returns, suppressions, or skipped tests found.");
   } else {
     appendAuditByFile(L, r, items);
   }

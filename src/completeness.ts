@@ -26,7 +26,20 @@ type EmitFn = (
   kind: Finding["kind"],
   node: SyntaxNode,
   opts: { message: string; severity: Severity; functionId?: string }
-) => void;
+) => boolean;
+
+/** Config-driven check options for one file (resolved by checkOptionsFor in external/config). */
+export interface CompletenessOptions {
+  satdAllow?: RegExp;
+  off: ReadonlySet<string>;
+  excluded: ReadonlySet<string>;
+  severity: Partial<Record<string, Severity>>;
+}
+
+/** A kind silenced for this file: turned off, or excluded by a path glob. */
+function silenced(options: CompletenessOptions | undefined, kind: string): boolean {
+  return options !== undefined && (options.off.has(kind) || options.excluded.has(kind));
+}
 
 function emitAll<T>(
   items: Iterable<T>,
@@ -37,8 +50,7 @@ function emitAll<T>(
   for (const item of items) {
     const spec = build(item);
     if (!spec) continue;
-    count++;
-    emit(spec.kind, spec.node, spec);
+    if (emit(spec.kind, spec.node, spec)) count++;
   }
   return count;
 }
@@ -133,16 +145,26 @@ export interface CompletenessInput {
   tree: SyntaxTree;
   file: string;
   functions: FnInfo[];
+  /** Config check options for this file: allowed SATD pattern, off/excluded kinds, severity overrides. */
+  checks?: CompletenessOptions;
 }
 
-/** Analyze one file for stubs, SATD markers, empty catches, and placeholder returns. */
-export function analyzeCompleteness(input: CompletenessInput): CompletenessResult {
-  const findings: Finding[] = [];
-  const emit: EmitFn = (kind, node, opts) => {
-    findings.push(makeNodeFinding({ kind, file: input.file, node, evidence: "codeready", ...opts }));
-  };
+/** The four completeness counts for one file, before the readiness formula is applied. */
+interface CompletenessCounts {
+  satdCount: number;
+  stubCount: number;
+  emptyCatch: number;
+  placeholder: number;
+}
+
+function runCompletenessPasses(input: CompletenessInput, emit: EmitFn): CompletenessCounts {
   const root = input.tree.rootNode as SyntaxNode;
-  const satdCount = emitAll(root.descendantsOfType(input.adapter.commentKind) as SyntaxNode[], emit, satdSpec);
+  const checks = input.checks;
+  const satdCount = emitAll(
+    root.descendantsOfType(input.adapter.commentKind) as SyntaxNode[],
+    emit,
+    (c) => (checks?.satdAllow?.test(nodeText(c)) ? null : satdSpec(c))
+  );
   const stubCount = emitAll(input.functions, emit, (fn) => stubSpec(input.adapter, fn));
   const emptyCatch = emitAll(
     root.descendantsOfType(input.adapter.catchKinds) as SyntaxNode[],
@@ -150,7 +172,24 @@ export function analyzeCompleteness(input: CompletenessInput): CompletenessResul
     (c) => catchSpec(input.adapter, c)
   );
   const placeholder = collectPlaceholderReturns(input.adapter, input.functions, emit);
-  const readiness = Math.max(0, 100 - 12 * stubCount - 4 * satdCount - 6 * emptyCatch - 4 * placeholder);
+  return { satdCount, stubCount, emptyCatch, placeholder };
+}
+
+/** Analyze one file for stubs, SATD markers, empty catches, and placeholder returns. */
+export function analyzeCompleteness(input: CompletenessInput): CompletenessResult {
+  const findings: Finding[] = [];
+  const checks = input.checks;
+  const emit: EmitFn = (kind, node, opts) => {
+    if (silenced(checks, kind)) return false;
+    const severity = checks?.severity[kind] ?? opts.severity;
+    findings.push(makeNodeFinding({ kind, file: input.file, node, evidence: "codeready", ...opts, severity }));
+    return true;
+  };
+  const counts = runCompletenessPasses(input, emit);
+  const readiness = Math.max(
+    0,
+    100 - 12 * counts.stubCount - 4 * counts.satdCount - 6 * counts.emptyCatch - 4 * counts.placeholder
+  );
   findings.sort((a, b) => a.line - b.line || a.column - b.column || a.kind.localeCompare(b.kind));
-  return { findings, satdCount, stubCount, readiness };
+  return { findings, satdCount: counts.satdCount, stubCount: counts.stubCount, readiness };
 }

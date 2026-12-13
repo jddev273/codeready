@@ -14,7 +14,8 @@ import { extractTokens, findClones, Token } from "./metrics/duplication";
 import { analyzeCoupling } from "./coupling";
 import { loadCoverage } from "./coverage";
 import { isGitRepo, getFileChurn } from "./git/churn";
-import { runExternalTools } from "./external/orchestrate";
+import { runCustomToolsPass, runExternalTools } from "./external/orchestrate";
+import { ExternalToolId } from "./model";
 import { LangAdapter, SyntaxTree } from "./languages/adapter";
 
 /** Sort findings deterministically by source position and kind. */
@@ -163,17 +164,37 @@ export async function applyExternalPass(params: {
   task?: string;
   config: CodeReadyConfig;
   allowLocalTools?: boolean;
+  allowCustomTools?: boolean;
+  /** Hook profile: restrict built-ins to this set (already language-filtered downstream). */
+  onlyTools?: ExternalToolId[];
+  /** Hook profile: per-tool timeout ceiling in milliseconds. */
+  timeoutCapMs?: number;
 }): Promise<ExternalToolRun[]> {
-  const { runs, findings } = await runExternalTools({
-    root: params.absRoot,
-    files: params.results.map((r) => r.file),
-    task: params.task,
-    config: params.config,
-    allowLocalTools: params.allowLocalTools,
-  });
+  const { runs, findings } = await collectExternal(params);
   appendFindings(params.byFile, findings);
   placeOrphanFindings(params.byFile, params.results, findings);
   return runs;
+}
+
+/** Run the built-in and custom tool sets over the same inputs and merge their output. */
+async function collectExternal(params: Parameters<typeof applyExternalPass>[0]) {
+  const shared = {
+    root: params.absRoot,
+    files: params.results.map((r) => r.file),
+    config: params.config,
+    timeoutCapMs: params.timeoutCapMs,
+  };
+  const builtins = await runExternalTools({
+    ...shared,
+    task: params.task,
+    allowLocalTools: params.allowLocalTools,
+    onlyTools: params.onlyTools,
+  });
+  const custom = await runCustomToolsPass({ ...shared, allowCustomTools: params.allowCustomTools });
+  return {
+    runs: [...builtins.runs, ...custom.runs].sort((a, b) => a.tool.localeCompare(b.tool)),
+    findings: [...builtins.findings, ...custom.findings],
+  };
 }
 
 /** Repo-level findings (e.g. a missing required tool) name no analyzed file; anchor them to the first result so they are counted, displayed, and gated. */
@@ -202,6 +223,7 @@ const ALL_KINDS: FindingKind[] = [
   "missing_docstring", "dead_code", "god_class", "deep_hierarchy",
   "long_function", "many_params", "flag_argument", "commented_out_code",
   "redundant_comment", "poor_name", "missing_doc_comment", "unexplained_complexity", "complexity_regression",
+  "suppression", "skipped_test",
 ];
 
 function countFindings(files: FileResult[]): Record<FindingKind, number> {

@@ -104,6 +104,11 @@ export function resolveMode(
   return taskOver?.tools?.[id] ?? config.tools?.[id]?.mode ?? DEFAULT_MODES[name];
 }
 
+/** Caller-side opt-in check shared by the execution gates below: a flag threaded through, or the named env var. */
+function callerOptIn(envName: string, options?: { optIn?: boolean }): boolean {
+  return options?.optIn === true || process.env[envName] === "1";
+}
+
 /**
  * Whether project-local tool binaries (.venv, node_modules/.bin, vendor/bin)
  * may be executed. Default false: PATH only — analyzing an unfamiliar tree
@@ -115,7 +120,17 @@ export function resolveMode(
  * alone is never sufficient.
  */
 export function localBinariesAllowed(options?: { optIn?: boolean }): boolean {
-  return options?.optIn === true || process.env.CODEREADY_ALLOW_LOCAL_TOOLS === "1";
+  return callerOptIn("CODEREADY_ALLOW_LOCAL_TOOLS", options);
+}
+
+/**
+ * Whether custom CLI tools declared in codeready.json may execute. The
+ * rule mirrors localBinariesAllowed: the `--allow-custom-tools` flag or
+ * CODEREADY_ALLOW_CUSTOM_TOOLS=1, both caller-side. The declaring tree
+ * gets no say.
+ */
+export function customToolsAllowed(options?: { optIn?: boolean }): boolean {
+  return callerOptIn("CODEREADY_ALLOW_CUSTOM_TOOLS", options);
 }
 
 /** True when the analyzed tree's config requests project-local binaries (a request, never an authorization). */
@@ -133,4 +148,307 @@ export function toolTimeout(tool: ExternalToolId, config: CodeReadyConfig): numb
 export function toolExtraArgs(tool: ExternalToolId, config: CodeReadyConfig): string[] {
   const a = config.tools?.[tool]?.args;
   return Array.isArray(a) ? a.filter((x): x is string => typeof x === "string") : [];
+}
+
+/** Every built-in external tool id, in detection order. */
+export const EXTERNAL_TOOL_IDS: ExternalToolId[] = [
+  "ruff", "eslint", "mypy", "tsc", "vulture", "phpstan", "phpcs",
+];
+
+/** Gate thresholds for raw function complexity (warn/fail per metric). */
+export interface ComplexityThresholds {
+  cyclomaticWarn: number;
+  cyclomaticFail: number;
+  cognitiveWarn: number;
+  cognitiveFail: number;
+}
+
+function positiveOr(v: unknown, fallback: number): number {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : fallback;
+}
+
+/** Complexity thresholds from config, with the built-in defaults (warn 10/10, fail 15/15). */
+export function complexityThresholds(config: CodeReadyConfig): ComplexityThresholds {
+  const c = config.complexity ?? {};
+  return {
+    cyclomaticWarn: positiveOr(c.cyclomaticWarn, 10),
+    cyclomaticFail: positiveOr(c.cyclomaticFail, 15),
+    cognitiveWarn: positiveOr(c.cognitiveWarn, 10),
+    cognitiveFail: positiveOr(c.cognitiveFail, 15),
+  };
+}
+
+/** Readiness score below which a run warns (config `readiness.warnBelow`, default 90). */
+export function readinessWarnBelow(config: CodeReadyConfig): number {
+  const v = config.readiness?.warnBelow;
+  return typeof v === "number" && v >= 0 && v <= 100 ? v : 90;
+}
+
+/** One glob step at position i: the regex fragment and the next position. */
+function globStep(glob: string, i: number): { text: string; next: number } {
+  const ch = glob[i];
+  if (ch === "*" && glob[i + 1] === "*") {
+    return glob[i + 2] === "/" ? { text: "(?:.*/)?", next: i + 3 } : { text: ".*", next: i + 2 };
+  }
+  if (ch === "*") return { text: "[^/]*", next: i + 1 };
+  if (ch === "?") return { text: "[^/]", next: i + 1 };
+  return { text: ch.replace(/[.+^${}()|[\]\\]/g, "\\$&"), next: i + 1 };
+}
+
+/** Convert a path glob (`**`, `*`, `?`) to an anchored RegExp over posix relative paths. */
+export function globToRegExp(glob: string): RegExp {
+  let out = "";
+  for (let i = 0; i < glob.length; ) {
+    const step = globStep(glob, i);
+    out += step.text;
+    i = step.next;
+  }
+  return new RegExp(`^${out}$`);
+}
+
+/** True when a root-relative posix path matches a config glob. */
+export function matchesGlob(rel: string, glob: string): boolean {
+  try {
+    return globToRegExp(glob).test(rel);
+  } catch {
+    return false;
+  }
+}
+
+/** Per-file resolution of the `checks`, `satdAllow` and `exclude` config surface. */
+export interface FileCheckOptions {
+  satdAllow?: RegExp;
+  /** Kinds turned off entirely: no findings, no readiness penalty. */
+  off: ReadonlySet<string>;
+  /** Kinds silenced for this file by `exclude` path globs. */
+  excluded: ReadonlySet<string>;
+  /** Severity overrides by kind. */
+  severity: Partial<Record<string, "info" | "warning" | "fail">>;
+}
+
+/** The off-set and severity overrides from the `checks` section. */
+function checkSettings(config: CodeReadyConfig): Pick<FileCheckOptions, "off" | "severity"> {
+  const off = new Set<string>();
+  const severity: FileCheckOptions["severity"] = {};
+  for (const [kind, setting] of Object.entries(config.checks ?? {})) {
+    if (setting === "off") off.add(kind);
+    else if (setting === "info" || setting === "warning" || setting === "fail") severity[kind] = setting;
+  }
+  return { off, severity };
+}
+
+/** Kinds whose `exclude` globs match this file's path. */
+function excludedKindsFor(config: CodeReadyConfig, rel: string): Set<string> {
+  const excluded = new Set<string>();
+  for (const [kind, globs] of Object.entries(config.exclude ?? {})) {
+    if (Array.isArray(globs) && globs.some((g) => typeof g === "string" && matchesGlob(rel, g))) {
+      excluded.add(kind);
+    }
+  }
+  return excluded;
+}
+
+/** The compiled satdAllow pattern, or undefined when unset or invalid (validation reports invalid ones). */
+function satdAllowRegex(config: CodeReadyConfig): RegExp | undefined {
+  if (typeof config.satdAllow !== "string") return undefined;
+  try {
+    return new RegExp(config.satdAllow);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Resolve the per-file check options for one root-relative path. */
+export function checkOptionsFor(config: CodeReadyConfig, rel: string): FileCheckOptions {
+  const { off, severity } = checkSettings(config);
+  return { satdAllow: satdAllowRegex(config), off, excluded: excludedKindsFor(config, rel), severity };
+}
+
+const CHECK_KINDS = ["stub", "satd", "empty_catch", "placeholder_return", "suppression", "skipped_test"];
+const SEVERITIES = ["info", "warning", "fail"];
+const MODES = ["required", "advisory", "off"];
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function validateCheckEntry(kind: string, setting: unknown, errors: string[]): void {
+  if (!CHECK_KINDS.includes(kind)) {
+    errors.push(`checks.${kind}: unknown check kind (one of ${CHECK_KINDS.join(", ")})`);
+  } else if (setting !== "off" && !SEVERITIES.includes(setting as string)) {
+    errors.push(`checks.${kind}: must be "info", "warning", "fail" or "off"`);
+  }
+}
+
+function validateChecks(config: CodeReadyConfig, errors: string[]): void {
+  if (config.checks !== undefined && !isRecord(config.checks)) errors.push(`"checks" must be an object`);
+  for (const [kind, setting] of Object.entries(config.checks ?? {})) validateCheckEntry(kind, setting, errors);
+}
+
+function validateThresholdPair(c: NonNullable<CodeReadyConfig["complexity"]>, metric: string, errors: string[]): void {
+  const warn = c[`${metric}Warn` as "cyclomaticWarn"];
+  const fail = c[`${metric}Fail` as "cyclomaticFail"];
+  if (typeof warn === "number" && typeof fail === "number" && warn >= fail) {
+    errors.push(`complexity.${metric}Warn (${warn}) must be below complexity.${metric}Fail (${fail})`);
+  }
+}
+
+function validateComplexity(config: CodeReadyConfig, errors: string[]): void {
+  const c = config.complexity ?? {};
+  for (const key of ["cyclomaticWarn", "cyclomaticFail", "cognitiveWarn", "cognitiveFail"] as const) {
+    if (c[key] !== undefined && !(typeof c[key] === "number" && c[key] > 0)) {
+      errors.push(`complexity.${key}: must be a positive number`);
+    }
+  }
+  validateThresholdPair(c, "cyclomatic", errors);
+  validateThresholdPair(c, "cognitive", errors);
+}
+
+function validateReadiness(config: CodeReadyConfig, errors: string[]): void {
+  const wb = config.readiness?.warnBelow;
+  if (wb !== undefined && !(typeof wb === "number" && wb >= 0 && wb <= 100)) {
+    errors.push(`readiness.warnBelow: must be a number between 0 and 100`);
+  }
+  if (config.satdAllow === undefined) return;
+  try {
+    new RegExp(config.satdAllow);
+  } catch (err) {
+    errors.push(`satdAllow: not a valid regular expression (${(err as Error).message})`);
+  }
+}
+
+function validateExclude(config: CodeReadyConfig, errors: string[]): void {
+  if (config.exclude !== undefined && !isRecord(config.exclude)) errors.push(`"exclude" must be an object`);
+  for (const [kind, globs] of Object.entries(config.exclude ?? {})) {
+    if (!Array.isArray(globs) || globs.some((g) => typeof g !== "string")) {
+      errors.push(`exclude.${kind}: must be an array of glob strings`);
+    }
+  }
+}
+
+function validateCustomToolId(ctx: {
+  tool: Record<string, unknown>;
+  at: string;
+  ids: Set<string>;
+  errors: string[];
+}): void {
+  const { tool, at, ids, errors } = ctx;
+  if (typeof tool.id !== "string" || !/^\S+$/.test(tool.id)) {
+    errors.push(`${at}.id: a non-empty id without spaces is required`);
+  } else if (ids.has(tool.id)) errors.push(`${at}.id: duplicate custom tool id "${tool.id}"`);
+  else ids.add(tool.id);
+}
+
+function validateOneCustomTool(ctx: { tool: unknown; index: number; ids: Set<string>; errors: string[] }): void {
+  const { tool, index: i, ids, errors } = ctx;
+  const at = `customTools[${i}]`;
+  if (!isRecord(tool)) {
+    errors.push(`${at}: must be an object`);
+    return;
+  }
+  validateCustomToolId({ tool, at, ids, errors });
+  if (typeof tool.command !== "string" || tool.command === "") errors.push(`${at}.command: a non-empty command is required`);
+  if (tool.mode !== undefined && !MODES.includes(tool.mode as string)) errors.push(`${at}.mode: must be "required", "advisory" or "off"`);
+  if (tool.severity !== undefined && !SEVERITIES.includes(tool.severity as string)) errors.push(`${at}.severity: must be "info", "warning" or "fail"`);
+  validateCustomFormat(tool, at, errors);
+}
+
+function validateCustomTools(config: CodeReadyConfig, errors: string[]): void {
+  if (config.customTools === undefined) return;
+  if (!Array.isArray(config.customTools)) {
+    errors.push(`"customTools" must be an array`);
+    return;
+  }
+  const ids = new Set<string>();
+  config.customTools.forEach((tool, i) => validateOneCustomTool({ tool, index: i, ids, errors }));
+}
+
+function validateRegexPattern(format: Record<string, unknown>, at: string, errors: string[]): void {
+  if (typeof format.pattern !== "string") {
+    errors.push(`${at}.format.pattern: a regex string is required`);
+    return;
+  }
+  try {
+    new RegExp(format.pattern);
+  } catch (err) {
+    errors.push(`${at}.format.pattern: not a valid regular expression (${(err as Error).message})`);
+    return;
+  }
+  if (!format.pattern.includes("(?<file>") || !format.pattern.includes("(?<message>")) {
+    errors.push(`${at}.format.pattern: must define named groups "file" and "message"`);
+  }
+}
+
+function validateCustomFormat(tool: Record<string, unknown>, at: string, errors: string[]): void {
+  const format = tool.format;
+  if (!isRecord(format) || (format.type !== "json" && format.type !== "regex")) {
+    errors.push(`${at}.format: must be {"type": "json"} or {"type": "regex", "pattern": "..."}`);
+    return;
+  }
+  if (format.type === "regex") validateRegexPattern(format, at, errors);
+}
+
+function validateHookExternal(ext: unknown, errors: string[]): void {
+  if (ext === undefined || ext === "fast" || ext === "all" || ext === "off") return;
+  if (!isRecord(ext)) errors.push(`hooks.external: must be "fast", "all", "off" or a per-tool object`);
+  else if (Object.values(ext).some((v) => typeof v !== "boolean")) {
+    errors.push(`hooks.external: per-tool values must be true or false`);
+  }
+}
+
+function validateHookCommands(hooks: Record<string, unknown>, errors: string[]): void {
+  if (hooks.commands !== undefined && !Array.isArray(hooks.commands)) errors.push(`hooks.commands: must be an array`);
+  const commands = Array.isArray(hooks.commands) ? hooks.commands : [];
+  commands.forEach((cmd, i) => {
+    if (!isRecord(cmd) || typeof cmd.command !== "string" || cmd.command === "") {
+      errors.push(`hooks.commands[${i}].command: a non-empty command is required`);
+    } else if (cmd.timeoutMs !== undefined && !(typeof cmd.timeoutMs === "number" && cmd.timeoutMs > 0)) {
+      errors.push(`hooks.commands[${i}].timeoutMs: must be a positive number`);
+    }
+  });
+}
+
+function validateHooks(config: CodeReadyConfig, errors: string[]): void {
+  const hooks = config.hooks;
+  if (hooks === undefined) return;
+  if (!isRecord(hooks)) {
+    errors.push(`"hooks" must be an object`);
+    return;
+  }
+  validateHookExternal(hooks.external, errors);
+  validateHookCommands(hooks, errors);
+}
+
+/**
+ * Validate the user-facing config surface and return human-readable
+ * problems (empty when the config is usable). loadConfig itself never
+ * throws; this is the check the CLI and the hook run before trusting the
+ * values, so a typo'd config fails with the reason instead of silently
+ * changing what the gate enforces.
+ */
+export function validateConfig(config: CodeReadyConfig): string[] {
+  const errors: string[] = [];
+  validateChecks(config, errors);
+  validateComplexity(config, errors);
+  validateReadiness(config, errors);
+  validateExclude(config, errors);
+  validateCustomTools(config, errors);
+  validateHooks(config, errors);
+  return errors;
+}
+
+/** File-scoped tools that run in hooks by default: they judge individual files and answer in milliseconds. */
+export const FAST_HOOK_TOOLS: ExternalToolId[] = ["ruff", "eslint"];
+
+/**
+ * Which built-in external tools a hook run executes, before language
+ * matching: the fast file-scoped set by default, everything under
+ * `hooks.external: "all"`, nothing under `"off"`, or the per-tool record.
+ */
+export function hookExternalTools(config: CodeReadyConfig): ExternalToolId[] {
+  const h = config.hooks?.external;
+  if (h === "off") return [];
+  if (h === "all") return [...EXTERNAL_TOOL_IDS];
+  if (h && typeof h === "object") return EXTERNAL_TOOL_IDS.filter((id) => h[id] === true);
+  return [...FAST_HOOK_TOOLS];
 }

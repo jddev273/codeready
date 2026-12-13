@@ -4,11 +4,13 @@
 // stop hook can only send a follow-up message, so it is labeled advisory.
 import * as fs from "fs";
 import * as path from "path";
+import { execFile } from "child_process";
 import { analyzeRoot } from "./engine";
 import { selectDiffFiles, gitTopLevel } from "./git/changed";
 import { applyBaseline, baselineGate, loadBaseline, DEFAULT_BASELINE } from "./baseline";
 import { gateForRepo } from "./output";
-import { AnalysisResult, Finding } from "./model";
+import { AnalysisResult, CodeReadyConfig, Finding, HookCommandConfig } from "./model";
+import { complexityThresholds, ComplexityThresholds, loadConfig, validateConfig } from "./external/config";
 
 /** Platforms `codeready hook` can answer for. */
 export type HookPlatform = "claude" | "codex" | "cursor" | "antigravity" | "pre-commit";
@@ -38,22 +40,22 @@ function blockingFindings(result: AnalysisResult): Finding[] {
         f.kind === "stub" ||
         f.kind === "parse_error" ||
         f.kind === "no_analyzable_files" ||
+        // A new suppression or skipped test in the changed files is a
+        // turn-local bypass: it blocks at warning severity, not just fail.
+        ((f.kind === "suppression" || f.kind === "skipped_test") && f.severity !== "info") ||
         (f.severity === "fail" && f.evidence !== "lore")
     );
 }
-
-const CC_FAIL = 15;
-const COG_FAIL = 15;
 
 /**
  * Findings synthesized from raw complexity metrics. A function past the
  * fail limits fails the gate without emitting a finding of its own, so
  * without these the block reason would be an empty list.
  */
-function complexityFindings(result: AnalysisResult): Finding[] {
+function complexityFindings(result: AnalysisResult, t: ComplexityThresholds): Finding[] {
   return result.files
     .flatMap((f) => f.functions)
-    .filter((fn) => fn.cyclomatic > CC_FAIL || fn.cognitive > COG_FAIL)
+    .filter((fn) => fn.cyclomatic > t.cyclomaticFail || fn.cognitive > t.cognitiveFail)
     .sort((a, b) => b.cyclomatic + b.cognitive - (a.cyclomatic + a.cognitive))
     .map((fn) => ({
       kind: "complexity_regression" as const,
@@ -62,7 +64,7 @@ function complexityFindings(result: AnalysisResult): Finding[] {
       column: 0,
       message:
         `"${fn.name}" is too complex: cyclomatic ${fn.cyclomatic}, cognitive ${fn.cognitive} ` +
-        `(fail limits ${CC_FAIL}/${COG_FAIL})`,
+        `(fail limits ${t.cyclomaticFail}/${t.cognitiveFail})`,
       functionId: fn.id,
       severity: "fail" as const,
       evidence: "codeready" as const,
@@ -79,11 +81,11 @@ function complexityFindings(result: AnalysisResult): Finding[] {
  * baseline, complexity already speaks through complexity_regression
  * findings and accepted complexity must stay silent, so no merge there.
  */
-function shownFindings(result: AnalysisResult, findings: Finding[]): Finding[] {
+function shownFindings(result: AnalysisResult, findings: Finding[], t: ComplexityThresholds): Finding[] {
   const visible = result.files.flatMap((f) => f.findings).filter((f) => f.severity !== "info");
   const shown = findings.length ? [...findings] : visible;
   if (result.baseline) return shown;
-  for (const cf of complexityFindings(result)) {
+  for (const cf of complexityFindings(result, t)) {
     const already = shown.some(
       (f) =>
         f.kind === "complexity_regression" &&
@@ -116,7 +118,7 @@ async function diffGateResult(platform: HookPlatform, absRoot: string): Promise<
     onlyFiles: selection.files,
     fileContents: selection.contents,
     allowEmpty: true,
-    skipExternal: true,
+    hookProfile: true,
   });
   result.scope = { mode: selection.mode, files: selection.files.length };
   return result;
@@ -135,7 +137,7 @@ async function gateResult(platform: HookPlatform, root: string): Promise<Analysi
   const result =
     gitTopLevel(absRoot) !== null
       ? await diffGateResult(platform, absRoot)
-      : await analyzeRoot(absRoot, { skipExternal: true });
+      : await analyzeRoot(absRoot, { hookProfile: true });
   if (result) applyCommittedBaseline(result, absRoot);
   return result;
 }
@@ -188,13 +190,75 @@ function gateRootFor(platform: HookPlatform, payload: Record<string, unknown>, r
   return platform === "antigravity" && typeof cwd === "string" && cwd !== "" ? cwd : root;
 }
 
+/** Default per-command timeout for `hooks.commands` entries. */
+export const HOOK_COMMAND_TIMEOUT_MS = 30_000;
+
+interface CommandFailure {
+  label: string;
+  detail: string;
+}
+
+function runOneHookCommand(cmd: HookCommandConfig, cwd: string): Promise<CommandFailure | null> {
+  const label = [cmd.command, ...(cmd.args ?? [])].join(" ");
+  const timeoutMs = cmd.timeoutMs ?? HOOK_COMMAND_TIMEOUT_MS;
+  return new Promise((resolve) => {
+    execFile(cmd.command, cmd.args ?? [], { cwd, timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
+      if (!err) return resolve(null);
+      const out = `${stdout ?? ""}${stderr ?? ""}`.trim().slice(0, 500);
+      const detail = (err as { killed?: boolean }).killed ? `timed out after ${timeoutMs}ms` : out || err.message;
+      resolve({ label, detail });
+    });
+  });
+}
+
+/**
+ * Extra commands from the project's own `hooks.commands` config. They run
+ * only here, in hook execution — never during a plain analyze — because
+ * the hook itself exists only where the user ran `codeready init`.
+ */
+async function runHookCommands(config: CodeReadyConfig, cwd: string): Promise<CommandFailure[]> {
+  const commands = config.hooks?.commands ?? [];
+  const settled = await Promise.all(commands.map((c) => runOneHookCommand(c, cwd)));
+  return settled.filter((f): f is CommandFailure => f !== null);
+}
+
+function commandsReason(failures: CommandFailure[]): string {
+  const lines = failures.map((f) => `- ${f.label}: ${f.detail}`);
+  return `CodeReady hook commands failed:\n${lines.join("\n")}`;
+}
+
+/** Compose the hook outcome from the gate result and any extra-command failures. */
+function finishHook(ctx: {
+  platform: HookPlatform;
+  result: AnalysisResult | null;
+  config: CodeReadyConfig;
+  commandFailures: CommandFailure[];
+}): HookOutcome {
+  const { platform, result, config, commandFailures } = ctx;
+  if (!result) {
+    return commandFailures.length ? failOutcome(platform, commandsReason(commandFailures)) : passOutcome(platform);
+  }
+  const findings = blockingFindings(result);
+  const gateFailed = failed(result, findings);
+  if (!gateFailed && commandFailures.length === 0) return passOutcome(platform);
+  const sections: string[] = [];
+  if (gateFailed) sections.push(reasonText(result, shownFindings(result, findings, complexityThresholds(config))));
+  if (commandFailures.length > 0) sections.push(commandsReason(commandFailures));
+  return failOutcome(platform, sections.join("\n\n"));
+}
+
 /** Run the diff-scoped gate and answer in the platform's hook dialect. */
 export async function runHook(platform: HookPlatform, root: string): Promise<HookOutcome> {
   const payload = platform === "pre-commit" ? {} : readStdinJson();
   if (loopGuardTripped(platform, payload)) return passOutcome(platform);
-  const result = await gateResult(platform, gateRootFor(platform, payload, root));
-  if (!result) return passOutcome(platform);
-  const findings = blockingFindings(result);
-  if (!failed(result, findings)) return passOutcome(platform);
-  return failOutcome(platform, reasonText(result, shownFindings(result, findings)));
+  const absRoot = path.resolve(gateRootFor(platform, payload, root));
+  const config = loadConfig(absRoot);
+  const configErrors = validateConfig(config);
+  if (configErrors.length > 0) {
+    const reason = `CodeReady gate failed: codeready.json is invalid:\n${configErrors.map((e) => `- ${e}`).join("\n")}`;
+    return failOutcome(platform, reason);
+  }
+  const result = await gateResult(platform, absRoot);
+  const commandFailures = await runHookCommands(config, absRoot);
+  return finishHook({ platform, result, config, commandFailures });
 }

@@ -1,8 +1,9 @@
 // Orchestration: detect installed external linters, run enabled ones in parallel.
 import { CodeReadyConfig, ExternalToolId, ExternalToolRun, Finding, Severity } from "../model";
-import { DetectedTool, SkippedLocalBinary, detectTools } from "./detect";
-import { runTool, ToolRunOutput } from "./adapters";
-import { localBinariesAllowed, repoRequestsLocalBinaries, resolveMode, toolExtraArgs, toolTimeout } from "./config";
+import { DetectedTool, DetectionResult, SkippedLocalBinary, detectTools } from "./detect";
+import { filesForTool, runTool, ToolRunOutput } from "./adapters";
+import { customToolsAllowed, localBinariesAllowed, repoRequestsLocalBinaries, resolveMode, toolExtraArgs, toolTimeout } from "./config";
+import { customToolsSkippedRuns, runCustomTools } from "./custom";
 
 /** Advisory note recorded when a project-local binary exists but policy did not execute it. */
 export function localSkippedNote(binary: string, opts?: { configRequested?: boolean }): string {
@@ -33,16 +34,18 @@ interface OneCtx {
   files: string[];
   task: string | undefined;
   config: CodeReadyConfig;
+  timeoutCapMs?: number;
 }
 
 async function execDetectedTool(ctx: OneCtx, base: ExternalToolRun, mode: ExternalToolRun["mode"]): Promise<Settled> {
+  const configured = toolTimeout(ctx.detected.tool, ctx.config);
   const out = await runTool({
     tool: ctx.detected.tool,
     binary: ctx.detected.binary,
     root: ctx.root,
     files: ctx.files,
     extraArgs: toolExtraArgs(ctx.detected.tool, ctx.config),
-    timeoutMs: toolTimeout(ctx.detected.tool, ctx.config),
+    timeoutMs: ctx.timeoutCapMs !== undefined ? Math.min(configured, ctx.timeoutCapMs) : configured,
   });
   const version = out.version !== "unknown" ? out.version : ctx.detected.version;
   const findings = shapeFindings(ctx.detected.tool, mode, out);
@@ -94,6 +97,10 @@ export interface ExternalToolsInput {
   task: string | undefined;
   config: CodeReadyConfig;
   allowLocalTools?: boolean;
+  /** Restrict the run to these tools (hook profile). Tools outside the set produce no entries at all. */
+  onlyTools?: ExternalToolId[];
+  /** Per-tool timeout ceiling (hook runs cap tools so a slow linter cannot hang a turn). */
+  timeoutCapMs?: number;
 }
 
 function compareExternalFindings(a: Finding, b: Finding): number {
@@ -169,11 +176,14 @@ export interface MissingRequiredInput {
 }
 
 /** Entries for tools whose resolved mode is `required` but whose binary was not detected. */
-export function missingRequiredTools(input: MissingRequiredInput): Settled[] {
+export function missingRequiredTools(input: MissingRequiredInput & { onlyTools?: ExternalToolId[] }): Settled[] {
   const present = new Set(input.detected.map((d) => d.tool));
   const skipped = new Map((input.skippedLocal ?? []).map((s) => [s.tool, s.binary]));
   const missing = ALL_TOOL_IDS.filter(
-    (t) => !present.has(t) && resolveMode(t, input.task, input.config) === "required"
+    (t) =>
+      !present.has(t) &&
+      (input.onlyTools === undefined || input.onlyTools.includes(t)) &&
+      resolveMode(t, input.task, input.config) === "required"
   );
   return missing.map((t) => missingRequiredEntry(t, skipped.get(t)));
 }
@@ -184,43 +194,93 @@ export function missingRequiredTools(input: MissingRequiredInput): Settled[] {
  * already reported by missingRequiredTools, and listing it here as well
  * would show the same tool twice.
  */
-export function skippedLocalNoteRuns(
-  skippedLocal: SkippedLocalBinary[],
-  task: string | undefined,
-  config: CodeReadyConfig
-): Settled[] {
+export function skippedLocalNoteRuns(input: {
+  skippedLocal: SkippedLocalBinary[];
+  task: string | undefined;
+  config: CodeReadyConfig;
+  onlyTools?: ExternalToolId[];
+}): Settled[] {
+  const { skippedLocal, task, config, onlyTools } = input;
   return skippedLocal
-    .filter((s) => resolveMode(s.tool, task, config) === "advisory")
-    .map((s) => ({
-      run: {
-        tool: s.tool,
-        version: "not executed",
-        findings: 0,
-        durationMs: 0,
-        mode: resolveMode(s.tool, task, config),
-        note: localSkippedNote(s.binary, { configRequested: repoRequestsLocalBinaries(config) }),
-      },
-      findings: [],
-    }));
+    .filter((s) => (onlyTools === undefined || onlyTools.includes(s.tool)) && resolveMode(s.tool, task, config) === "advisory")
+    .map((s) => skippedLocalNoteRun(s, task, config));
+}
+
+/** One note-only run recording that a skipped project-local binary was seen and not executed. */
+function skippedLocalNoteRun(s: SkippedLocalBinary, task: string | undefined, config: CodeReadyConfig): Settled {
+  return {
+    run: {
+      tool: s.tool,
+      version: "not executed",
+      findings: 0,
+      durationMs: 0,
+      mode: resolveMode(s.tool, task, config),
+      note: localSkippedNote(s.binary, { configRequested: repoRequestsLocalBinaries(config) }),
+    },
+    findings: [],
+  };
+}
+
+/** The hook profile's tool set, narrowed to tools whose language group matches the run's files. */
+function hookScopedTools(input: ExternalToolsInput): ExternalToolId[] | undefined {
+  return input.onlyTools?.filter((t) => filesForTool(t, input.files).length > 0);
+}
+
+async function settleExternalJobs(
+  input: ExternalToolsInput,
+  detection: DetectionResult,
+  only: ExternalToolId[] | undefined
+): Promise<Settled[]> {
+  const inScope = (tool: ExternalToolId): boolean => only === undefined || only.includes(tool);
+  const detected = detection.tools.filter((d) => inScope(d.tool));
+  const settled = [
+    ...(await runDetectedJobs(input, detected)),
+    ...missingRequiredTools({ detected, task: input.task, config: input.config, skippedLocal: detection.skippedLocal, onlyTools: only }),
+    ...skippedLocalNoteRuns({ skippedLocal: detection.skippedLocal, task: input.task, config: input.config, onlyTools: only }),
+  ];
+  return settled.sort((a, b) => a.run.tool.localeCompare(b.run.tool));
+}
+
+/** Run every detected, in-scope tool whose resolved mode is not "off", in parallel. */
+async function runDetectedJobs(input: ExternalToolsInput, detected: DetectedTool[]): Promise<Settled[]> {
+  const jobs = detected
+    .filter((d) => resolveMode(d.tool, input.task, input.config) !== "off")
+    .map((d) =>
+      runOne({
+        detected: d, root: input.root, files: input.files, task: input.task,
+        config: input.config, timeoutCapMs: input.timeoutCapMs,
+      })
+    );
+  return Promise.all(jobs);
 }
 
 /** Run all enabled external tools in deterministic order. */
 export async function runExternalTools(input: ExternalToolsInput): Promise<ExternalToolsResult> {
   const detection = detectTools(input.root, { allowLocalBinaries: localBinariesAllowed({ optIn: input.allowLocalTools }) });
-  const detected = detection.tools;
-  const jobs = detected
-    .filter((d) => resolveMode(d.tool, input.task, input.config) !== "off")
-    .map((d) => runOne({ detected: d, root: input.root, files: input.files, task: input.task, config: input.config }));
-  const settled = [
-    ...(await Promise.all(jobs)),
-    ...missingRequiredTools({
-      detected,
-      task: input.task,
-      config: input.config,
-      skippedLocal: detection.skippedLocal,
-    }),
-    ...skippedLocalNoteRuns(detection.skippedLocal, input.task, input.config),
-  ].sort((a, b) => a.run.tool.localeCompare(b.run.tool));
+  // A restricted run (the hook profile) only considers tools whose
+  // language group matches the run's files: a Python linter has no entry
+  // at all in a TypeScript-only change, required or not.
+  const settled = await settleExternalJobs(input, detection, hookScopedTools(input));
   const findings = settled.flatMap((s) => s.findings).sort(compareExternalFindings);
   return { runs: settled.map((s) => s.run), findings };
+}
+
+/**
+ * Custom tools from codeready.json: executed only under the caller's
+ * explicit opt-in; otherwise each declared tool gets a note-only run so
+ * the report shows it was seen and deliberately not run.
+ */
+export async function runCustomToolsPass(params: {
+  root: string;
+  files: string[];
+  config: CodeReadyConfig;
+  allowCustomTools?: boolean;
+  timeoutCapMs?: number;
+}): Promise<ExternalToolsResult> {
+  const declared = params.config.customTools ?? [];
+  if (declared.length === 0) return { runs: [], findings: [] };
+  if (!customToolsAllowed({ optIn: params.allowCustomTools })) {
+    return { runs: customToolsSkippedRuns(declared), findings: [] };
+  }
+  return runCustomTools({ root: params.root, files: params.files, tools: declared, timeoutCapMs: params.timeoutCapMs });
 }

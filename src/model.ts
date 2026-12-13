@@ -85,7 +85,9 @@ export type FindingKind =
   | "poor_name"
   | "missing_doc_comment"
   | "unexplained_complexity"
-  | "complexity_regression";
+  | "complexity_regression"
+  | "suppression"
+  | "skipped_test";
 
 /** Finding severity level. */
 export type Severity = "info" | "warning" | "fail";
@@ -99,7 +101,7 @@ export type EvidenceTier =
   | "codeready"
   | "external";
 
-/** Tool or subsystem that emitted a finding. */
+/** Built-in tool or subsystem that emits findings (custom tools use their own id as the source). */
 export type FindingSource =
   | "codeready"
   | "ruff"
@@ -121,7 +123,8 @@ export interface Finding {
   functionId?: string;
   severity: Severity;
   evidence: EvidenceTier;
-  source?: FindingSource;
+  /** A built-in FindingSource, or a custom tool's configured id. */
+  source?: string;
   ruleId?: string;
 }
 
@@ -214,6 +217,40 @@ export interface TaskToolOverrides {
   coupling?: ToolMode;
 }
 
+/** Finding kinds whose severity (or existence) a project can tune under `checks`. */
+export type CheckKind =
+  | "stub"
+  | "satd"
+  | "empty_catch"
+  | "placeholder_return"
+  | "suppression"
+  | "skipped_test";
+
+/** A per-kind check setting: a severity to report at, or "off" to silence the kind. */
+export type CheckSetting = Severity | "off";
+
+/** Declarative custom CLI tool declared under `customTools`. */
+export interface CustomToolConfig {
+  id: string;
+  command: string;
+  args?: string[];
+  /** Files appended to the command: the run's scope ("changed" in diff runs), or none. */
+  files?: "changed" | "none";
+  format: { type: "json" } | { type: "regex"; pattern: string };
+  /** Gate treatment, like a built-in tool's mode. Default "advisory". */
+  mode?: ToolMode;
+  /** Severity for parsed findings that carry none of their own. Default "warning". */
+  severity?: Severity;
+  timeoutMs?: number;
+}
+
+/** Extra command run as part of a hook execution under `hooks.commands`. */
+export interface HookCommandConfig {
+  command: string;
+  args?: string[];
+  timeoutMs?: number;
+}
+
 /** `codeready.json` configuration schema discovered by walking up from target root. */
 export interface CodeReadyConfig {
   version?: number;
@@ -225,11 +262,33 @@ export interface CodeReadyConfig {
   coupling?: { mode?: ToolMode; fanOutWarn?: number; fanOutFail?: number };
   churn?: { mode?: ToolMode; days?: number };
   cloneIgnore?: string[];
+  /** Per-kind severity overrides (or "off") for the completeness-layer kinds. */
+  checks?: Partial<Record<CheckKind, CheckSetting>>;
+  /** Gate thresholds for raw function complexity. Defaults: warn 10/10, fail 15/15. */
+  complexity?: {
+    cyclomaticWarn?: number;
+    cyclomaticFail?: number;
+    cognitiveWarn?: number;
+    cognitiveFail?: number;
+  };
+  /** Readiness score policy: runs warn below `warnBelow` (default 90). */
+  readiness?: { warnBelow?: number };
+  /** Regex for SATD markers that never fire, e.g. a ticket-keyed marker pattern (docs show the literal form). */
+  satdAllow?: string;
+  /** Per-kind path globs: findings of a kind under a matching path are silenced. */
+  exclude?: Partial<Record<string, string[]>>;
+  /** Custom CLI tools; executed only under the caller's explicit opt-in. */
+  customTools?: CustomToolConfig[];
+  /** Hook-execution profile: which external tools run in hooks, plus extra commands. */
+  hooks?: {
+    external?: "fast" | "all" | "off" | Partial<Record<ExternalToolId, boolean>>;
+    commands?: HookCommandConfig[];
+  };
 }
 
-/** Execution summary for one orchestrated external tool. */
+/** Execution summary for one orchestrated external tool (built-in id or custom tool id). */
 export interface ExternalToolRun {
-  tool: ExternalToolId;
+  tool: string;
   version: string;
   findings: number;
   durationMs: number;

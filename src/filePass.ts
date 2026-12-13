@@ -10,7 +10,7 @@ import { languageForFile } from "./parsers";
 import { ADAPTERS } from "./languages/registry";
 import { LangAdapter, RawFunction, SyntaxTree, startLine, endLine } from "./languages/adapter";
 import { computeComplexity } from "./metrics/complexity";
-import { analyzeCompleteness } from "./completeness";
+import { analyzeCompleteness, CompletenessOptions } from "./completeness";
 import { analyzeSmells } from "./smells";
 import { analyzeCleanCode } from "./metrics/cleancode";
 import { analyzeSecurity } from "./security";
@@ -48,6 +48,8 @@ export interface FileAnalysisInput {
   source: string;
   tree: SyntaxTree;
   securityMode: ToolMode;
+  /** Config check options for this file (satd allow, per-kind off/exclude/severity). */
+  checks?: CompletenessOptions;
 }
 
 async function gatherFileFindings(ctx: {
@@ -56,10 +58,11 @@ async function gatherFileFindings(ctx: {
   rel: string;
   tree: SyntaxTree;
   securityMode: ToolMode;
+  checks?: CompletenessOptions;
   fnCtx: { raw: RawFunction; id: string; loc: number; cyclomatic: number; cognitive: number }[];
 }) {
-  const { adapter, language, rel, tree, securityMode, fnCtx } = ctx;
-  const comp = analyzeCompleteness({ adapter, tree, file: rel, functions: fnCtx });
+  const { adapter, language, rel, tree, securityMode, checks, fnCtx } = ctx;
+  const comp = analyzeCompleteness({ adapter, tree, file: rel, functions: fnCtx, checks });
   const smells = analyzeSmells({ adapter, tree, file: rel, functions: fnCtx });
   const clean = await analyzeCleanCode({ adapter, tree, file: rel, functions: fnCtx });
   const sec = securityMode === "off" ? [] : analyzeSecurity({ language, tree, rel });
@@ -81,7 +84,7 @@ export async function analyzeFileTree(
   const functions = rawFns.map((raw, idx) => singleFunctionMetric({ adapter, rel, raw, idx }));
   const fnCtx = rawFns.map((raw, i) => ({ raw, ...functions[i] }));
   const gathered = await gatherFileFindings({
-    adapter, language, rel, tree: input.tree, securityMode: input.securityMode, fnCtx,
+    adapter, language, rel, tree: input.tree, securityMode: input.securityMode, checks: input.checks, fnCtx,
   });
   return {
     result: { file: rel, language, loc: input.source.split("\n").length, functions, classes: [], ...gathered },

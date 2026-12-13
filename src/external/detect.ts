@@ -68,7 +68,8 @@ function executable(p: string): boolean {
 /** Executable extensions probed on Windows; elsewhere the bare name only. */
 const WIN_EXTS = ["", ".exe", ".cmd", ".bat"];
 
-function which(bin: string): string | undefined {
+/** Resolve a binary name on PATH (used for built-in tools and custom tools alike). */
+export function which(bin: string): string | undefined {
   const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
   const exts = process.platform === "win32" ? WIN_EXTS : [""];
   for (const dir of dirs) {

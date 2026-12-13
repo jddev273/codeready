@@ -28,6 +28,11 @@ function filesFor(tool: ExternalToolId, files: string[]): string[] {
   return files.filter((f) => exts.has(path.extname(f).toLowerCase()));
 }
 
+/** The subset of a run's files a tool judges, by language group (empty when the tool has nothing to do). */
+export function filesForTool(tool: ExternalToolId, files: string[]): string[] {
+  return filesFor(tool, files);
+}
+
 function rel(root: string, p: string): string {
   const r = path.isAbsolute(p) ? path.relative(root, p) : p;
   return r.split(path.sep).join("/");

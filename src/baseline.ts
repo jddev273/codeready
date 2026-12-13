@@ -2,8 +2,9 @@
 // new or worsened findings still fail the gate.
 import * as fs from "fs";
 import * as path from "path";
-import { AnalysisResult, FileResult, Finding, FunctionMetrics, GateVerdict } from "./model";
+import { AnalysisResult, CodeReadyConfig, FileResult, Finding, FunctionMetrics, GateVerdict } from "./model";
 import { combineVerdicts, gateForExternal } from "./output";
+import { complexityThresholds, ComplexityThresholds, loadConfig, readinessWarnBelow } from "./external/config";
 import { summarizeRepo } from "./postPasses";
 
 /** Default baseline filename, committed next to the code it describes. */
@@ -123,14 +124,14 @@ export function loadBaseline(file: string): Baseline {
   return parsed as Baseline;
 }
 
-function overWarnThreshold(fn: FunctionMetrics): boolean {
-  return fn.cyclomatic > CC_WARN || fn.cognitive > COG_WARN;
+function overWarnThreshold(fn: FunctionMetrics, t: ComplexityThresholds): boolean {
+  return fn.cyclomatic > t.cyclomaticWarn || fn.cognitive > t.cognitiveWarn;
 }
 
-function complexityFinding(fn: FunctionMetrics, message: string): Finding {
+function complexityFinding(fn: FunctionMetrics, message: string, t: ComplexityThresholds): Finding {
   // Severity comes from where the function sits now, not from how it got
   // there: past the fail threshold blocks, past warn only warns.
-  const overFail = fn.cyclomatic > CC_FAIL || fn.cognitive > COG_FAIL;
+  const overFail = fn.cyclomatic > t.cyclomaticFail || fn.cognitive > t.cognitiveFail;
   return {
     kind: "complexity_regression",
     file: fn.file,
@@ -146,30 +147,32 @@ function complexityFinding(fn: FunctionMetrics, message: string): Finding {
 
 type AcceptedComplexity = Baseline["functions"][string];
 
-function grownRegression(fn: FunctionMetrics, before: AcceptedComplexity): Finding | null {
+function grownRegression(fn: FunctionMetrics, before: AcceptedComplexity, t: ComplexityThresholds): Finding | null {
   if (fn.cyclomatic <= before.cyclomatic && fn.cognitive <= before.cognitive) return null;
   return complexityFinding(
     fn,
     `"${fn.name}" got more complex since the baseline: cyclomatic ${before.cyclomatic} -> ${fn.cyclomatic}, ` +
-      `cognitive ${before.cognitive} -> ${fn.cognitive}`
+      `cognitive ${before.cognitive} -> ${fn.cognitive}`,
+    t
   );
 }
 
-function regressionFor(fn: FunctionMetrics, baseline: Baseline): Finding | null {
+function regressionFor(fn: FunctionMetrics, baseline: Baseline, t: ComplexityThresholds): Finding | null {
   // Under the warn threshold nothing ratchets: small functions are free to
   // grow into the space the gate allows everyone.
-  if (!overWarnThreshold(fn)) return null;
+  if (!overWarnThreshold(fn, t)) return null;
   const before = baseline.functions[fn.id];
-  if (before) return grownRegression(fn, before);
+  if (before) return grownRegression(fn, before, t);
   return complexityFinding(
     fn,
-    `new function "${fn.name}" is already complex: cyclomatic ${fn.cyclomatic}, cognitive ${fn.cognitive}`
+    `new function "${fn.name}" is already complex: cyclomatic ${fn.cyclomatic}, cognitive ${fn.cognitive}`,
+    t
   );
 }
 
-function complexityRegressions(file: FileResult, baseline: Baseline): Finding[] {
+function complexityRegressions(file: FileResult, baseline: Baseline, t: ComplexityThresholds): Finding[] {
   return file.functions
-    .map((fn) => regressionFor(fn, baseline))
+    .map((fn) => regressionFor(fn, baseline, t))
     .filter((f): f is Finding => f !== null);
 }
 
@@ -188,7 +191,8 @@ function refreshFileCounts(file: FileResult): void {
  * stay, and complexity regressions are added. Summary and readiness are
  * recomputed from what remains, so reports show only new debt.
  */
-export function applyBaseline(result: AnalysisResult, baseline: Baseline): AnalysisResult {
+export function applyBaseline(result: AnalysisResult, baseline: Baseline, config?: CodeReadyConfig): AnalysisResult {
+  const thresholds = complexityThresholds(config ?? loadConfig(result.root));
   const accepted = { ...baseline.findings };
   for (const file of result.files) {
     file.findings = file.findings.filter((f) => {
@@ -199,7 +203,7 @@ export function applyBaseline(result: AnalysisResult, baseline: Baseline): Analy
       }
       return true;
     });
-    file.findings.push(...complexityRegressions(file, baseline));
+    file.findings.push(...complexityRegressions(file, baseline, thresholds));
     refreshFileCounts(file);
   }
   result.summary = summarizeRepo(result.files, result.summary.duplicationRate, result.summary.cloneClasses);
@@ -220,8 +224,9 @@ function findingVerdict(f: Finding): GateVerdict {
   return f.severity === "info" ? "pass" : "warning";
 }
 
-function readinessWarns(result: AnalysisResult): boolean {
-  return result.files.length > 0 && result.summary.readiness < READINESS_WARN;
+function readinessWarns(result: AnalysisResult, config?: CodeReadyConfig): boolean {
+  const warnBelow = config ? readinessWarnBelow(config) : readinessWarnBelow(loadConfig(result.root));
+  return result.files.length > 0 && result.summary.readiness < warnBelow;
 }
 
 /** External findings carry a tool source; native ones are CodeReady's own (or coverage's). */
@@ -243,13 +248,13 @@ function nativeBaselineVerdict(result: AnalysisResult): GateVerdict {
  * advisory tool's findings warn rather than fail, and a required tool that
  * failed to run still fails even if its finding was baselined away.
  */
-export function baselineGate(result: AnalysisResult): GateVerdict {
+export function baselineGate(result: AnalysisResult, config?: CodeReadyConfig): GateVerdict {
   const native = nativeBaselineVerdict(result);
   if (native === "fail") return "fail";
-  const external = gateForExternal(result);
+  const external = gateForExternal(result, undefined, config);
   if (external === "fail") return "fail";
   if (native === "warning" || external === "warning") return "warning";
-  return readinessWarns(result) ? "warning" : "pass";
+  return readinessWarns(result, config) ? "warning" : "pass";
 }
 
 /** Resolve a --baseline flag value against the target root. */

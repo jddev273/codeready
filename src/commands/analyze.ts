@@ -3,9 +3,9 @@
 import * as fs from "fs";
 import * as path from "path";
 import { analyzeRoot, VERSION, AnalyzeOptions } from "../engine";
-import { formatAnalyze, formatAudit, formatHotspots, gateForRepo, toJsonResult } from "../output";
+import { bypassGateFailure, formatAnalyze, formatAudit, formatHotspots, gateForRepo, toJsonResult } from "../output";
 import { toSarif } from "../sarif";
-import { loadConfig } from "../external/config";
+import { loadConfig, readinessWarnBelow, validateConfig } from "../external/config";
 import { AnalysisResult, CodeReadyConfig, GateVerdict } from "../model";
 import { DiffSelection, selectDiffFiles } from "../git/changed";
 import { applyBaseline, baselineGate, baselinePath, Baseline, createBaseline, loadBaseline } from "../baseline";
@@ -40,10 +40,11 @@ function renderAnalyzeOutput(ctx: {
   else console.log(formatHotspots(ctx.result, ctx.flags.top));
 }
 
-function auditGateVerdict(result: AnalysisResult): GateVerdict {
+function auditGateVerdict(result: AnalysisResult, cfg: CodeReadyConfig): GateVerdict {
   const fc = result.summary.findings;
   if (fc.stub > 0 || fc.parse_error > 0 || fc.no_analyzable_files > 0) return "fail";
-  return result.summary.readiness < 90 ? "warning" : "pass";
+  if (bypassGateFailure(result)) return "fail";
+  return result.summary.readiness < readinessWarnBelow(cfg) ? "warning" : "pass";
 }
 
 function printEmptyDiff(run: AnalyzeRun, selection: DiffSelection): void {
@@ -86,7 +87,7 @@ function scopedOptions(run: AnalyzeRun): ScopedOptions | null {
 
 function applyBaselineFlag(result: AnalysisResult, flags: CliFlags): void {
   const file = baselinePath(result.root, flags.baselineValue);
-  applyBaseline(result, loadBaseline(file));
+  applyBaseline(result, loadBaseline(file), loadConfig(result.root));
   result.baseline = file;
 }
 
@@ -113,9 +114,9 @@ function printScopeNotes(run: AnalyzeRun, result: AnalysisResult): void {
 function analyzeExit(run: AnalyzeRun, result: AnalysisResult, cfg: CodeReadyConfig): number {
   // A baselined run is gated on new debt alone, which is a different
   // question from the raw tree verdict the other commands answer.
-  if (result.baseline && run.cmd !== "hotspots") return exitFor(baselineGate(result));
+  if (result.baseline && run.cmd !== "hotspots") return exitFor(baselineGate(result, cfg));
   if (run.flags.sarif || run.cmd === "analyze") return exitFor(gateForRepo(result, run.flags.task, cfg));
-  return run.cmd === "audit" ? exitFor(auditGateVerdict(result)) : 0;
+  return run.cmd === "audit" ? exitFor(auditGateVerdict(result, cfg)) : 0;
 }
 
 function reportAnalysis(run: AnalyzeRun, result: AnalysisResult): number {
@@ -125,6 +126,14 @@ function reportAnalysis(run: AnalyzeRun, result: AnalysisResult): number {
   return analyzeExit(run, result, cfg);
 }
 
+/** Print config problems and return the exit code, or null when the config is usable. */
+function configErrorExit(target: string): number | null {
+  const errors = validateConfig(loadConfig(path.resolve(target)));
+  if (errors.length === 0) return null;
+  for (const e of errors) console.error(`codeready: invalid codeready.json: ${e}`);
+  return 2;
+}
+
 /** Run analyze, audit or hotspots, honoring --changed/--staged and --baseline. */
 export async function runAnalyzeLikeCmd(
   cmd: AnalyzeCmd,
@@ -132,6 +141,8 @@ export async function runAnalyzeLikeCmd(
   flags: CliFlags
 ): Promise<number> {
   if (isMissingPath(target)) return 2;
+  const invalid = configErrorExit(target);
+  if (invalid !== null) return invalid;
   const run: AnalyzeRun = { cmd, target, flags };
   const scoped = scopedOptions(run);
   if (!scoped) return 0;
@@ -161,6 +172,8 @@ export async function runBaselineCmd(
   flags: CliFlags
 ): Promise<number> {
   if (isMissingPath(target)) return 2;
+  const invalid = configErrorExit(target);
+  if (invalid !== null) return invalid;
   const result = await analyzeRoot(target, flags.opts);
   const out = baselinePath(result.root, flagVal(args, "--output"));
   if (fs.existsSync(out) && !args.includes("--force")) {
