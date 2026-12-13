@@ -440,7 +440,7 @@ describe("hook extra commands", () => {
     write(dir, "a.py", CLEAN_PY);
     commitAll(dir);
     writeConfig(dir, { hooks: { commands: [{ command: "false" }] } });
-    const r = hook(dir);
+    const r = hook(dir, { CODEREADY_ALLOW_HOOK_COMMANDS: "1" });
     const decision = JSON.parse(r.out);
     assert.equal(decision.decision, "block");
     assert.match(decision.reason, /hook commands failed/);
@@ -453,7 +453,7 @@ describe("hook extra commands", () => {
     commitAll(dir);
     writeConfig(dir, { hooks: { commands: [{ command: "true" }] } });
     write(dir, "a.py", CLEAN_PY + "\n\ndef sub(a, b):\n    \"\"\"Subtract.\"\"\"\n    return a - b\n");
-    const r = hook(dir);
+    const r = hook(dir, { CODEREADY_ALLOW_HOOK_COMMANDS: "1" });
     assert.equal(r.code, 0, r.err);
     assert.equal(r.out.trim(), "");
   });
