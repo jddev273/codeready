@@ -382,6 +382,25 @@ describe("test weakening — Go firing forms", () => {
 // ---------------------------------------------------------------- net loss
 
 describe("test weakening — net assertion loss", () => {
+  it("reports a single removed assertion from a parametrized test without blocking", () => {
+    const dir = repo();
+    const original = lines(
+      '@pytest.mark.parametrize("value", [1, 2])',
+      "def test_value(value):",
+      "    assert value >= 1",
+      "    assert value <= 2"
+    );
+    write(dir, "test_value.py", original);
+    commitAll(dir);
+    write(dir, "test_value.py", original.replace("    assert value <= 2\n", ""));
+    const { run, result } = auditChanged(dir);
+    assert.equal(run.code, 0);
+    const hits = weakening(result);
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].severity, "info");
+    assert.match(hits[0].message, /dropped from 2 to 1/);
+  });
+
   it("spread-out small losses surface once, at info severity, and do not gate", () => {
     const dir = repo();
     const mk = (names: string[], per: number) =>

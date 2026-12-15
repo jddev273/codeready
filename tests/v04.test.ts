@@ -115,6 +115,18 @@ function fakeTsc(file: string): string {
 }
 
 describe("hook external tools", () => {
+  it("skips even version probes for disabled, unrelated and project-only tools", () => {
+    const dir = repo();
+    write(dir, "a.py", CLEAN_PY);
+    writeConfig(dir, { tools: { ruff: { mode: "off" } } });
+    const probe = '#!/bin/sh\necho "$0 $@" >> "__LOG__"';
+    const { binDir, log } = fakeBin({ ruff: probe, eslint: probe, mypy: probe });
+    const result = hook(dir, { PATH: `${binDir}:${SYS_PATH}` });
+    assert.equal(result.code, 0, result.err);
+    assert.equal(result.out.trim(), "");
+    assert.equal(fs.existsSync(log), false);
+  });
+
   it("runs the fast file-scoped tool on changed files and blocks on its findings", () => {
     const dir = repo();
     write(dir, "a.py", CLEAN_PY);

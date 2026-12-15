@@ -1,3 +1,4 @@
+import { analyzeFileContent } from "../src/engine";
 // Python adapter tests: inline sources, hand-computed cyclomatic/cognitive.
 // Counting policy: elif/else are flat breaks (+1, no nesting); comprehension
 // clauses and except clauses are flow breaks; match cases score +1 flat via
@@ -263,6 +264,22 @@ def pos(a, b, /, c):
 });
 
 describe("python stubs", () => {
+  it("exempts overload declarations and still flags the implementation stub", async () => {
+    const result = await analyzeFileContent({
+      absPath: path.resolve("example.py"),
+      root: process.cwd(),
+      config: {},
+      source: `import typing as t
+@t.overload
+def convert(value: int) -> str:
+    ...
+def convert(value):
+    ...
+`,
+    });
+    assert.deepEqual(result.findings.filter((f) => f.kind === "stub").map((f) => f.line), [5]);
+  });
+
   it("pass, ..., NotImplementedError, docstring-only; abstract and intent exempt", async () => {
     const m = await analyze(`def empty():
     pass

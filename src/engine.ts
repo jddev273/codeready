@@ -180,7 +180,7 @@ export const PARSE_FAIL_COVERAGE = 0.5;
 function outermostErrors(tree: SyntaxTree): SyntaxNode[] {
   const out: SyntaxNode[] = [];
   const walk = (node: SyntaxNode): void => {
-    if (node.type === "ERROR") {
+    if (node.type === "ERROR" || node.isMissing()) {
       out.push(node);
       return;
     }
@@ -204,7 +204,9 @@ function parseFailureMessage(): string {
 
 function parsePartialMessage(coverage: number): string {
   return (
-    `syntax error: part of this file did not parse (about ${Math.round(coverage * 100)}% of it) — ` +
+    (coverage < 0.005
+      ? "syntax error: part of this file did not parse (localized error) — "
+      : `syntax error: part of this file did not parse (about ${Math.round(coverage * 100)}% of it) — `) +
     "metrics and findings for the affected region may be incomplete"
   );
 }
@@ -255,7 +257,7 @@ async function analyzeBatchFile(params: {
   const checks = checkOptionsFor(params.config, params.rel);
   const { result, adapter } = await analyzeFileTree({ absPath, root, source, tree, securityMode, checks });
   finishFileResult({ result, adapter, language, tree, rel: params.rel, checks, source });
-  return { result, source, language, tree, tokens: tokensForTree(adapter, tree) };
+  return { result, source, language, tree, adapter };
 }
 
 /**
@@ -364,7 +366,7 @@ function pushBatchItem(ctx: {
   state.results.push(item.result);
   state.kept.push({ rel, language: item.language, source: item.source, tree: item.tree });
   if (!isFrameworkBoilerplate(rel) && !matchesAnyRegex(rel, cloneIgnore)) {
-    state.tokenStreams.push({ file: rel, tokens: item.tokens });
+    state.tokenStreams.push({ file: rel, tokens: tokensForTree(item.adapter, item.tree) });
   }
   return item.result.loc;
 }

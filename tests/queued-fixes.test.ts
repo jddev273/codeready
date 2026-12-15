@@ -305,6 +305,21 @@ describe("new-only gating — parse failures", () => {
     assert.equal(parse.preExisting, true);
   });
 
+  it("blocks a localized syntax error in a previously clean file, including staged bytes", () => {
+    const dir = repo();
+    const clean = "def total(value):\n    result = value * 2\n    return result\n";
+    write(dir, "a.py", clean);
+    commitAll(dir);
+    write(dir, "a.py", clean.replace("return result", "return result +"));
+    const changed = cli(["audit", dir, "--changed", "--no-external"], dir);
+    assert.equal(changed.code, 2);
+    assert.match(changed.out, /new parse error in a file that parsed cleanly at HEAD/);
+    assert.equal(JSON.parse(hook(dir).out).decision, "block");
+    git(dir, ["add", "a.py"]);
+    write(dir, "a.py", clean);
+    assert.equal(cli(["audit", dir, "--staged", "--no-external"], dir).code, 2);
+  });
+
   it("scenario 6b: a parse failure introduced by the change gates", () => {
     const dir = repo("cr-qfix-parse-new-");
     write(dir, "a.py", "def add(a, b):\n    return a + b\n");

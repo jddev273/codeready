@@ -363,7 +363,7 @@ export function formatAudit(r: AnalysisResult): string {
   const items = r.files
     .flatMap((f) => f.findings)
     .filter((x) =>
-      ["stub", "satd", "empty_catch", "placeholder_return", "suppression", "skipped_test", "test_weakening"].includes(x.kind)
+      ["stub", "satd", "empty_catch", "placeholder_return", "suppression", "skipped_test", "test_weakening", "parse_error", "no_analyzable_files"].includes(x.kind)
     );
   if (!items.length) {
     L.push("complete: no stubs, SATD markers, empty handlers, placeholder returns, suppressions, or skipped tests found.");

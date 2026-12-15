@@ -5,6 +5,7 @@ import * as path from "path";
 import Parser = require("web-tree-sitter");
 import { rustAdapter, RUST_WASM } from "../src/languages/rust";
 import { computeComplexity } from "../src/metrics/complexity";
+import { analyzeFileContent } from "../src/engine";
 import { RawFunction } from "../src/languages/adapter";
 
 // Trees must stay alive while tests touch raw nodes (isStubBody etc.);
@@ -238,4 +239,16 @@ fn done_fn() -> i32 {
       detail: "todo!/unimplemented! macro",
     });
   });
+});
+
+
+it("ignores a documented todo macro and keeps prose debt markers and actual stubs", async () => {
+  const result = await analyzeFileContent({
+    absPath: path.resolve("example.rs"),
+    root: process.cwd(),
+    config: {},
+    source: "/// ```\n/// todo!()\n/// ```\n/// TODO: add an example\nfn missing() { todo!() }\n",
+  });
+  assert.deepEqual(result.findings.filter((f) => f.kind === "satd").map((f) => f.line), [4]);
+  assert.equal(result.findings.filter((f) => f.kind === "stub").length, 1);
 });

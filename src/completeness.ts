@@ -55,8 +55,12 @@ function emitAll<T>(
   return count;
 }
 
-function satdSpec(c: SyntaxNode) {
-  const m = nodeText(c).match(SATD_RE);
+function satdSpec(c: SyntaxNode, adapter: LangAdapter) {
+  const text = nodeText(c);
+  const prose = adapter.id === "rust" && /^\s*\/\/[!/]/.test(text)
+    ? text.replace(/\btodo!(?=\s*[(\[{])/g, "")
+    : text;
+  const m = prose.match(SATD_RE);
   if (!m) return null;
   const msg = `SATD marker "${m[1].toUpperCase()}": ${nodeText(c).trim().slice(0, 80)}`;
   return { kind: "satd" as const, node: c, message: msg, severity: "info" as const };
@@ -163,7 +167,7 @@ function runCompletenessPasses(input: CompletenessInput, emit: EmitFn): Complete
   const satdCount = emitAll(
     root.descendantsOfType(input.adapter.commentKind) as SyntaxNode[],
     emit,
-    (c) => (checks?.satdAllow?.test(nodeText(c)) ? null : satdSpec(c))
+    (c) => (checks?.satdAllow?.test(nodeText(c)) ? null : satdSpec(c, input.adapter))
   );
   const stubCount = emitAll(input.functions, emit, (fn) => stubSpec(input.adapter, fn));
   const emptyCatch = emitAll(

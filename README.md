@@ -1,6 +1,6 @@
 # CodeReady
 
-**Catch unfinished code before your coding agent calls it done.**
+**Catch unfinished code and weakened tests before your coding agent calls it done.**
 
 An agent finishes a turn and says the work is complete. Sometimes it isn't:
 a function is a stub, a handler swallows its errors, a TODO is still sitting
@@ -8,6 +8,19 @@ in the comments. CodeReady checks the code the agent is about to call done.
 With a blocking Stop hook installed, a failing check sends the agent back
 with the exact finding, giving it the chance to fix the flagged code
 before the turn ends.
+
+## Quickstart
+
+```sh
+git clone https://github.com/jddev273/codeready.git
+cd codeready
+npm ci && npm run build
+node dist/cli.js audit ./src --no-external
+npm link   # puts codeready and codeready-mcp on PATH
+```
+
+In a Git repository you want to check, run `codeready audit . --changed`.
+Run `codeready init . --claude` or `codeready init . --codex` to install a Stop hook.
 
 ## What a catch looks like
 
@@ -83,6 +96,19 @@ answered the gate instead of fixing the code. What the hook guarantees is
 the one stop and the exact finding: if the agent tries to stop again on
 the same finding, a loop guard lets it through rather than trapping it in
 the turn — and the gate runs again on the next turn.)
+
+### When a test gets easier to pass
+
+This edit in a Requests test triggered a Stop hook block:
+
+```diff
+-        assert super_len("Test") == 4
++        assert super_len("Test")
+```
+
+CodeReady flagged the change from an equality comparison to a truthiness
+check. Reversing the operands of the equality comparison passed.
+See the [live Codex correction and benchmark](docs/benchmark.md).
 
 ## Run it at the end of a turn
 
@@ -194,17 +220,6 @@ produces byte-identical JSON.
 | External linters orchestrated (7) | `ruff`, `eslint`, `mypy`, `tsc`, `vulture`, `phpstan`, `phpcs` |
 | Interfaces | CLI (`codeready`), stdio MCP server (`codeready-mcp`), SARIF 2.1.0 (`--sarif`) |
 
-## Quickstart
-
-```sh
-git clone https://github.com/jddev273/codeready.git
-cd codeready
-npm ci && npm run build
-node dist/cli.js analyze ./src --no-external
-# optional: expose `codeready` and `codeready-mcp` globally
-npm link
-```
-
 ## Commands
 
 ```sh
@@ -266,7 +281,7 @@ stop: a check for work that was left unfinished.
 - **placeholder_return** — `return {}` / `return []` in non-trivial functions, and any function whose only statement returns an empty literal (`[]`, `{}`, `null`, `""`, …)
 - **suppression** — comments that silence the checkers themselves: `noqa`, `type: ignore`, `pylint: disable`, `@ts-ignore`, `eslint-disable`. One that names the rule it silences is reported as info; a blanket one is a warning
 - **skipped_test** — tests disabled instead of fixed: `it.skip`, `describe.skip`, `xit`, `@pytest.mark.skip`, `unittest.skip` and their kin
-- **test_weakening** — the tests themselves tampered with by the change under review: a test case or test file deleted, a test emptied of its assertions, or a strict matcher traded for a weaker one (`toEqual` → `toBeTruthy`, `assertEqual` → `assertTrue`). Diff-scoped only — the change is compared against HEAD, so state it inherited never fires
+- **test_weakening** — the tests themselves tampered with by the change under review: a test case or test file deleted, a test emptied of its assertions, or a strict matcher traded for a weaker one (`toEqual` → `toBeTruthy`, `assertEqual` → `assertTrue`). Diff-scoped only — the change is compared against HEAD, so state it inherited never fires. Supported in JS/TS (Jest/Vitest), Python (pytest/unittest), and Go (testing/testify).
 
 Deliberate no-ops are respected, not flagged — but the comment has to say
 so: an explicit marker ("deliberately empty", "deliberate no-op") exempts
@@ -409,6 +424,8 @@ Tells you where a change ripples before you make it.
   new-severe findings under this task.
 
 ## Reference
+
+[Seven-repository spot check](docs/benchmark.md) with commands and Stop hook results.
 
 The scoring formulas, evidence tiers, cognitive-complexity deviations,
 determinism details, clone detection, class metrics and the full

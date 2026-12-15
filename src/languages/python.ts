@@ -268,7 +268,7 @@ export const pythonAdapter: LangAdapter = {
   // --- completeness ---
   isStubBody(fn: RawFunction): { stub: boolean; detail: string } {
     const body = this.bodyOf(fn);
-    if (!body || fn.decorators.includes("abstractmethod") || hasExplicitNoopComment(fn.node)) {
+    if (!body || fn.decorators.some((name) => name === "abstractmethod" || name === "overload") || hasExplicitNoopComment(fn.node)) {
       return { stub: false, detail: "" };
     }
     const stmts = (body.namedChildren as SyntaxNode[]).filter((s) => s.type !== "comment");

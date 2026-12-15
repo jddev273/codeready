@@ -71,6 +71,16 @@ function recordHeadComplexity(
   }
 }
 
+/** A previously clean parse provides a comparison even when only a small region broke. */
+function failNewParseErrors(file: FileResult, head: FileResult): void {
+  if (head.findings.some((finding) => finding.kind === "parse_error")) return;
+  for (const finding of file.findings) {
+    if (finding.kind !== "parse_error" || finding.severity !== "warning") continue;
+    finding.severity = "fail";
+    finding.message = `new parse error in a file that parsed cleanly at HEAD: ${finding.message}`;
+  }
+}
+
 /** Apply one file's HEAD analysis: mark its inherited findings, record its HEAD complexity. */
 async function applyHeadVersion(ctx: {
   result: AnalysisResult;
@@ -87,6 +97,7 @@ async function applyHeadVersion(ctx: {
     config,
   });
   markFile(file.findings, headKeys(head));
+  failNewParseErrors(file, head);
   recordHeadComplexity(headComplexity, head);
 }
 

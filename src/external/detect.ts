@@ -3,7 +3,7 @@ import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { ExternalToolId } from "../model";
-import { findAncestor } from "./config";
+import { EXTERNAL_TOOL_IDS, findAncestor } from "./config";
 
 /** Detected external tool binary, version, and configuration status. */
 export interface DetectedTool {
@@ -180,11 +180,11 @@ function detectOneTool(ctx: DetectContext): DetectedTool | undefined {
  * Resolution is PATH-only unless `allowLocalBinaries` is set: project-local
  * binaries are never executed by default, only reported as skipped.
  */
-export function detectTools(root: string, opts?: { allowLocalBinaries?: boolean }): DetectionResult {
+export function detectTools(root: string, opts?: { allowLocalBinaries?: boolean; onlyTools?: ExternalToolId[] }): DetectionResult {
   const tools: DetectedTool[] = [];
   const skippedLocal: SkippedLocalBinary[] = [];
-  const ids: ExternalToolId[] = ["ruff", "eslint", "mypy", "tsc", "vulture", "phpstan", "phpcs"];
-  for (const tool of ids) {
+  for (const tool of EXTERNAL_TOOL_IDS) {
+    if (opts?.onlyTools && !opts.onlyTools.includes(tool)) continue;
     const ctx = { tool, root, allowLocalBinaries: opts?.allowLocalBinaries ?? false, skippedLocal };
     const detected = detectOneTool(ctx);
     if (detected) tools.push(detected);

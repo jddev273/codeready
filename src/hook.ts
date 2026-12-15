@@ -140,6 +140,7 @@ async function emptyDiffResult(absRoot: string, mode: "changed" | "staged"): Pro
     onlyFiles: [],
     allowEmpty: true,
     hookProfile: true,
+    skipChurn: true,
     skipExternal: true,
   });
   empty.scope = { mode, files: 0 };
@@ -157,6 +158,7 @@ async function diffGateResult(platform: HookPlatform, absRoot: string): Promise<
     fileContents: selection.contents,
     allowEmpty: true,
     hookProfile: true,
+    skipChurn: true,
   });
   result.scope = { mode: selection.mode, files: selection.files.length };
   await applyDiffPasses(result, loadConfig(absRoot));
@@ -176,7 +178,7 @@ async function gateResult(platform: HookPlatform, root: string): Promise<Analysi
   const result =
     gitTopLevel(absRoot) !== null
       ? await diffGateResult(platform, absRoot)
-      : await analyzeRoot(absRoot, { hookProfile: true });
+      : await analyzeRoot(absRoot, { hookProfile: true, skipChurn: true });
   if (result) applyCommittedBaseline(result, absRoot);
   return result;
 }

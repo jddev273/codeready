@@ -267,17 +267,21 @@ function dropSubsumed(pairs: Pair[]): Pair[] {
   return maximal;
 }
 
-function rangesOverlap(a: RangeRef, b: RangeRef): boolean {
-  return a.f === b.f && a.s <= b.e && b.s <= a.e;
-}
-
-function pairsShareRange(locsA: number[], locsB: number[], locRanges: RangeRef[]): boolean {
-  return (
-    rangesOverlap(locRanges[locsA[0]], locRanges[locsB[0]]) ||
-    rangesOverlap(locRanges[locsA[0]], locRanges[locsB[1]]) ||
-    rangesOverlap(locRanges[locsA[1]], locRanges[locsB[0]]) ||
-    rangesOverlap(locRanges[locsA[1]], locRanges[locsB[1]])
-  );
+// In each file, a run of overlapping intervals is connected. Joining
+// each interval to the previous one with the farthest end preserves
+// that connectivity without enumerating all overlapping pairs.
+function unionOverlappingRanges(uf: UF, locRanges: RangeRef[]): void {
+  const ordered = locRanges.map((range, index) => ({ ...range, pair: Math.floor(index / 2) }));
+  ordered.sort((a, b) => a.f === b.f ? a.s - b.s : a.f < b.f ? -1 : 1);
+  let farthest = ordered[0];
+  for (const range of ordered.slice(1)) {
+    if (range.f !== farthest.f || range.s > farthest.e) {
+      farthest = range;
+      continue;
+    }
+    uf.union(farthest.pair, range.pair);
+    if (range.e > farthest.e) farthest = range;
+  }
 }
 
 function indexByRoot(uf: UF, pairIdx: number[]): Map<number, number[]> {
@@ -299,11 +303,7 @@ function groupPairs(maximal: Pair[]) {
     locRanges.push({ f: p.aFile, s: p.aStart, e: p.aEnd }) - 1,
     locRanges.push({ f: p.bFile, s: p.bStart, e: p.bEnd }) - 1,
   ]);
-  for (let i = 0; i < maximal.length; i++) {
-    for (let j = i + 1; j < maximal.length; j++) {
-      if (pairsShareRange(pairLocs[i], pairLocs[j], locRanges)) uf.union(pairIdx[i], pairIdx[j]);
-    }
-  }
+  unionOverlappingRanges(uf, locRanges);
   return { byRoot: indexByRoot(uf, pairIdx), pairLocs, locRanges };
 }
 
@@ -349,13 +349,13 @@ function buildLocations(ctx: {
   members: number[];
   pairLocs: number[][];
   locRanges: RangeRef[];
-  files: string[];
+  fileIndex: Map<string, number>;
   toks: Token[][];
 }): (CloneLocation & { tokens: number })[] {
   const ranges = collectGroupRanges(ctx.members, ctx.pairLocs, ctx.locRanges);
   const locations: (CloneLocation & { tokens: number })[] = [];
   for (const [file, rs] of ranges) {
-    const fileIdx = ctx.files.indexOf(file);
+    const fileIdx = ctx.fileIndex.get(file)!;
     for (const m of mergeFileRanges(rs)) {
       locations.push({
         file, line: ctx.toks[fileIdx][m.s].line, endLine: ctx.toks[fileIdx][m.e].line, tokens: m.e - m.s + 1,
@@ -379,8 +379,9 @@ function toCloneClass(locations: (CloneLocation & { tokens: number })[], id: str
 function buildClasses(maximal: Pair[], files: string[], toks: Token[][]): CloneClass[] {
   const { byRoot, pairLocs, locRanges } = groupPairs(maximal);
   const classes: CloneClass[] = [];
+  const fileIndex = new Map(files.map((file, index) => [file, index]));
   for (const members of byRoot.values()) {
-    const locations = buildLocations({ members, pairLocs, locRanges, files, toks });
+    const locations = buildLocations({ members, pairLocs, locRanges, fileIndex, toks });
     if (locations.length < 2 || locations.length > MAX_CLASS_OCCS) continue;
     const lines = Math.max(...locations.map((l) => l.endLine - l.line + 1));
     if (lines < MIN_LINES) continue;

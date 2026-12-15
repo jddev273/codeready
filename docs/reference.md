@@ -200,9 +200,10 @@ Five forms. All are warnings except the last:
 - **weakened assertion** — within one test, stronger assertions were
   traded for weaker ones, or a strong assertion was dropped with no
   replacement.
-- **net assertion loss** — the file's assertion total dropped by 3 or
-  more and by at least a quarter, with no single test accounting for
-  the loss. Info severity: a catch-net, never a gate failure on its own.
+- **net assertion loss** — informational when the file loses assertions
+  and a matched test has fewer assertions without moving to a table. It also
+  reports otherwise unexplained losses of at least three assertions and
+  a quarter of the file's total.
 
 Assertion strength is a per-framework table. Strength 3 pins a value
 down; 2 checks a property of it; 1 only asks that something exists or
@@ -250,6 +251,15 @@ counted at neutral strength, with their gradations unmodelled; a plain
 Go conditional (`if got != want`) counts only when it reports through
 `t.Error` / `t.Errorf` and kin.
 
+## Interpreting a full-tree audit
+
+Readiness reflects syntactic findings across the scanned tree. Empty
+test doubles, base methods without abstract declarations, and no-op
+implementations can be intentional and still match a stub rule.
+Python overload declarations and Rustdoc `todo!()` examples are exempt.
+Use `audit --changed` or a Stop hook to check newly introduced findings.
+For full-tree CI, use a baseline to track new or worsened findings.
+
 ## Parse failures and partial parses
 
 A file whose tree carries error nodes is not automatically a parse
@@ -262,8 +272,11 @@ declaration inside a PHP enum is the known case: the shipped
 tree-sitter-php grammar predates that construct, so the error node
 runs from the first enum constant to the end of the enum) — and the
 finding is a warning that names the affected share of the file.
-Findings and metrics for the affected region may be missing either
-way; the severity records how much of the file was understood.
+Findings and metrics for the affected region may be missing either way.
+A diff-scoped run fails if a tracked file that parsed cleanly at HEAD
+now has a parse error, even when the rest of the file still parses.
+Partial parses in new files remain advisory because the gate has no
+previous parse to compare.
 
 ## New-only gating in diff-scoped runs
 

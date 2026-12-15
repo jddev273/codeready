@@ -2,7 +2,7 @@
 import { CodeReadyConfig, ExternalToolId, ExternalToolRun, Finding, Severity } from "../model";
 import { DetectedTool, DetectionResult, SkippedLocalBinary, detectTools } from "./detect";
 import { filesForTool, runTool, ToolRunOutput } from "./adapters";
-import { customToolsAllowed, localBinariesAllowed, repoRequestsLocalBinaries, resolveMode, toolExtraArgs, toolTimeout } from "./config";
+import { EXTERNAL_TOOL_IDS, customToolsAllowed, localBinariesAllowed, repoRequestsLocalBinaries, resolveMode, toolExtraArgs, toolTimeout } from "./config";
 import { customToolsSkippedRuns, runCustomTools } from "./custom";
 
 /** Advisory note recorded when a project-local binary exists but policy did not execute it. */
@@ -112,8 +112,6 @@ function compareExternalFindings(a: Finding, b: Finding): number {
   );
 }
 
-const ALL_TOOL_IDS: ExternalToolId[] = ["ruff", "eslint", "mypy", "tsc", "vulture", "phpstan", "phpcs"];
-
 function missingRequiredRun(tool: ExternalToolId, skippedPath?: string): ExternalToolRun {
   return {
     tool,
@@ -179,7 +177,7 @@ export interface MissingRequiredInput {
 export function missingRequiredTools(input: MissingRequiredInput & { onlyTools?: ExternalToolId[] }): Settled[] {
   const present = new Set(input.detected.map((d) => d.tool));
   const skipped = new Map((input.skippedLocal ?? []).map((s) => [s.tool, s.binary]));
-  const missing = ALL_TOOL_IDS.filter(
+  const missing = EXTERNAL_TOOL_IDS.filter(
     (t) =>
       !present.has(t) &&
       (input.onlyTools === undefined || input.onlyTools.includes(t)) &&
@@ -231,8 +229,7 @@ async function settleExternalJobs(
   detection: DetectionResult,
   only: ExternalToolId[] | undefined
 ): Promise<Settled[]> {
-  const inScope = (tool: ExternalToolId): boolean => only === undefined || only.includes(tool);
-  const detected = detection.tools.filter((d) => inScope(d.tool));
+  const detected = detection.tools;
   const settled = [
     ...(await runDetectedJobs(input, detected)),
     ...missingRequiredTools({ detected, task: input.task, config: input.config, skippedLocal: detection.skippedLocal, onlyTools: only }),
@@ -243,24 +240,26 @@ async function settleExternalJobs(
 
 /** Run every detected, in-scope tool whose resolved mode is not "off", in parallel. */
 async function runDetectedJobs(input: ExternalToolsInput, detected: DetectedTool[]): Promise<Settled[]> {
-  const jobs = detected
-    .filter((d) => resolveMode(d.tool, input.task, input.config) !== "off")
-    .map((d) =>
-      runOne({
-        detected: d, root: input.root, files: input.files, task: input.task,
-        config: input.config, timeoutCapMs: input.timeoutCapMs,
-      })
-    );
+  const jobs = detected.map((d) =>
+    runOne({
+      detected: d, root: input.root, files: input.files, task: input.task,
+      config: input.config, timeoutCapMs: input.timeoutCapMs,
+    })
+  );
   return Promise.all(jobs);
 }
 
 /** Run all enabled external tools in deterministic order. */
 export async function runExternalTools(input: ExternalToolsInput): Promise<ExternalToolsResult> {
-  const detection = detectTools(input.root, { allowLocalBinaries: localBinariesAllowed({ optIn: input.allowLocalTools }) });
-  // A restricted run (the hook profile) only considers tools whose
-  // language group matches the run's files: a Python linter has no entry
-  // at all in a TypeScript-only change, required or not.
-  const settled = await settleExternalJobs(input, detection, hookScopedTools(input));
+  // Discovery runs --version, so enforce the tool policy before probing binaries.
+  const onlyTools = (hookScopedTools(input) ?? EXTERNAL_TOOL_IDS).filter(
+    (tool) => resolveMode(tool, input.task, input.config) !== "off"
+  );
+  const detection = detectTools(input.root, {
+    allowLocalBinaries: localBinariesAllowed({ optIn: input.allowLocalTools }),
+    onlyTools,
+  });
+  const settled = await settleExternalJobs(input, detection, onlyTools);
   const findings = settled.flatMap((s) => s.findings).sort(compareExternalFindings);
   return { runs: settled.map((s) => s.run), findings };
 }

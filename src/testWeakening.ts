@@ -251,21 +251,26 @@ function absorbRenames(gone: TestCaseProfile[], added: TestCaseProfile[]): {
 }
 
 /**
- * The catch-net: a material file-level assertion loss that no per-test
- * rule explained. Info severity only — it never gates. "Material" is a
- * drop of 3+ assertions and at least a quarter of the file's HEAD total.
+ * Report a net loss when an existing test lost assertions, or when
+ * the file lost at least three assertions and a quarter of its total.
  */
-function netLossDraft(head: TestFileProfile, current: TestFileProfile): WeakeningDraft | null {
+function netLossDraft(
+  head: TestFileProfile, current: TestFileProfile, pairs: [TestCaseProfile, TestCaseProfile][]
+): WeakeningDraft | null {
   const drop = head.totalAssertions - current.totalAssertions;
-  if (drop < 3 || current.tests.length === 0) return null;
-  if (drop < Math.ceil(head.totalAssertions / 4)) return null;
+  if (drop <= 0 || current.tests.length === 0) return null;
+  const material = drop >= 3 && drop >= Math.ceil(head.totalAssertions / 4);
+  const reduced = pairs.some(([h, c]) =>
+    (!c.hasTable || h.hasTable) && c.assertions.length < h.assertions.length
+  );
+  if (!material && !reduced) return null;
   return {
     form: "assertion_loss",
     line: 1,
     severity: "info",
     message:
       `assertions in this test file dropped from ${head.totalAssertions} to ${current.totalAssertions} ` +
-      `in this change, with no single test accounting for the loss`,
+      `in this change`,
   };
 }
 
@@ -275,7 +280,7 @@ export function compareTestProfiles(head: TestFileProfile, current: TestFileProf
   const drafts = pairs.flatMap(([h, c]) => pairedDrafts({ head: h, current: c, headFile: head, curFile: current }));
   const { candidates, addedTests } = absorbRenames(gone, added);
   if (drafts.length === 0 && candidates.length === 0) {
-    const net = netLossDraft(head, current);
+    const net = netLossDraft(head, current, pairs);
     if (net) drafts.push(net);
   }
   return { drafts, deletedCandidates: candidates, addedTests };

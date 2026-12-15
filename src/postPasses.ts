@@ -30,12 +30,14 @@ export function appendFindings(
   byFile: Map<string, FileResult>,
   findings: Finding[]
 ): void {
+  const touched = new Set<FileResult>();
   for (const f of findings) {
     const fr = byFile.get(f.file);
     if (!fr) continue;
     fr.findings.push(f);
-    sortFindings(fr.findings);
+    touched.add(fr);
   }
+  for (const file of touched) sortFindings(file.findings);
 }
 
 /** Extract normalized clone tokens using the file's adapter. */
